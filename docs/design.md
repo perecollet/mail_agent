@@ -213,12 +213,20 @@ Rules:
   `BODY.PEEK`. No operation can change server state; GreenMail integration tests assert it.
 - **The cursor never moves backwards.** `FolderCursor.advancedTo` ignores lower or equal UIDs. Servers answer
   `UID FETCH n:*` with the last message even when its UID is below `n`, so pending UIDs are always filtered by
-  `uid > lastUid` too.
+  `uid > lastUid` too. The stores enforce it in SQL as well: under the same UIDVALIDITY a saved `last_uid` only
+  grows (`GREATEST`).
 - **Jump to `UIDNEXT − 1` after a successful pass.** Messages below `UIDNEXT` that were outside the initial
   window will never be pending, so the next cycle does not search the whole history again.
 - **First sync:** last 6 months only (configurable), in resumable batches: the cursor is stored after each batch.
 - **UIDVALIDITY change:** the folder's emails under the old UIDVALIDITY get `deleted_at`, and the folder is
-  imported again from scratch.
+  imported again from scratch. It always goes through `EmailStore.resetFolder`: `EmailStore.storeBatch` given a
+  different UIDVALIDITY just replaces the stored one and marks nothing deleted, and `SyncStateRepository.save`
+  refuses it.
+- **Who writes the cursor:** `EmailStore.storeBatch` (with each batch), `EmailStore.resetFolder` (UIDVALIDITY
+  change) and `SyncStateRepository.save` (first initialization, jump to `UIDNEXT − 1`).
+- **`mail_folder.last_synced_at`** = end of the last successful incremental pass, written by
+  `SyncStateRepository.recordRun` together with its `sync_run` row. Failed runs and `FLAGS`/`RECONCILE` runs
+  leave it unchanged.
 - **Gmail:** `INBOX` and the folder flagged `\Sent` (`[Gmail]/Sent Mail` in English accounts). The real name
   depends on the account language, hence special-use detection.
 
