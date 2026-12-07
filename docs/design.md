@@ -32,7 +32,7 @@ this document in the same pull request.
 | Migrations | Flyway 12 | `src/main/resources/db/migration`; Flyway owns the schema |
 | Mail index access | `JdbcClient` | See D3 |
 | Agent data access | Spring Data JPA (Hibernate) | Added in phase 3; `ddl-auto: validate`. See D3 |
-| IMAP | Eclipse Angus Mail (Jakarta Mail implementation) | `IMAPFolder` for UID, UIDVALIDITY, CONDSTORE |
+| IMAP | Eclipse Angus Mail (Jakarta Mail implementation), Angus `gimap` | `IMAPFolder` for UID, UIDVALIDITY, CONDSTORE; `gimap` for Gmail's `\Important` label |
 | HTML → text | Jsoup 1.23 | |
 | PDF → text | Apache PDFBox 3.0 | Text indexing only; binaries are never stored |
 | LLM | Anthropic Java SDK (`com.anthropic:anthropic-java`) | Added in phase 3; own tool-use loop |
@@ -265,6 +265,25 @@ Read status is refreshed for emails received within `flags-window` (7 days): `UI
   File names (split on `_ - .`, so `Factura_agosto_2026.pdf` matches *agosto*) and extracted text are
   aggregated into `email.attachment_text`, so one search can combine body and attachment terms. The aggregate is
   cut at `max-body-chars` as well; `body_truncated` only reports truncated bodies.
+- **MIME parsing (`MimeParser`, IMAP adapter):**
+  - Bodies are the first `text/plain` and `text/html` parts that are not attachments (no `attachment`
+    disposition, no file name), searching nested `multipart/*`. `message/rfc822` parts are attachments.
+    Bodies are decoded with the declared charset; with none or an unknown one, UTF-8, then ISO-8859-1. At most
+    5 MiB of each text body is read (`MimeParser.MAX_BODY_BYTES`); normalization truncates much earlier.
+  - Parts nested deeper than 20 multipart levels (`MimeParser.MAX_DEPTH`) are ignored, so a hostile MIME tree
+    cannot exhaust the stack; a PDF that overflows the stack during extraction is `FAILED`.
+  - Every part has its IMAP part path: a single-part message is `1`, nested parts `2.1`. The attachment fetcher
+    resolves the same paths to download a part on demand. Only embedded images are inline: an `image/*` part
+    without `attachment` disposition that is marked `inline` or sits inside `multipart/related`. Other parts are
+    attachments even when marked `inline` (Apple Mail does so for PDFs).
+  - PDF = `application/pdf`, or `application/octet-stream` named `*.pdf`. IMAP reports the encoded size
+    (base64 ≈ 4/3 plus line breaks), so the download is skipped only when it exceeds 3/2 of `max-attachment-size`
+    plus some slack; at most
+    `max-attachment-size + 1` decoded bytes are read, and a larger PDF is `SKIPPED`. Unreadable PDFs are `FAILED`;
+    other types are `SKIPPED`.
+  - Robustness: a malformed address, charset, content type, encoding or multipart degrades to `null`, empty or
+    `FAILED` instead of failing the folder. Only server and connection failures (folder or store closed, message
+    removed, socket errors) fail, as `MailServerException`, whose message holds the UID but no content.
 
 ## 6. Database
 
