@@ -54,7 +54,8 @@ dev.perecollet.mailagent
 │
 ├── config/                            cross-cutting configuration
 │   ├── MailAgentProperties            mailagent.* (accounts, sync, timezone)
-│   └── ClockConfig                    Clock in mailagent.timezone (injectable in tests)
+│   ├── ClockConfig                    Clock in mailagent.timezone (injectable in tests)
+│   └── SyncConfig                     SyncSettings built from mailagent.sync.*
 │
 ├── mail/                              read side: queries over the indexed mailbox
 │   ├── domain/
@@ -82,7 +83,7 @@ dev.perecollet.mailagent
 │   │   ├── SubjectNormalizer          strips Re:/Fwd:/RV:… prefixes; detects forwards
 │   │   └── MessageIds                 normalizes Message-ID / In-Reply-To / References
 │   ├── application/
-│   │   ├── port/out/  MailServerReader, MailboxSession, EmailStore, SyncStateRepository
+│   │   ├── port/out/  MailServerReader, MailboxSession, MailServerException, EmailStore, SyncStateRepository
 │   │   └── service/   MailboxSyncService, SyncSettings
 │   └── adapter/
 │       ├── in/scheduler/   SyncScheduler                      (@Scheduled)
@@ -194,7 +195,8 @@ for each folder:
     cursor  = stored cursor, or an uninitialized one the first time
     status  = server UIDVALIDITY, UIDNEXT, message count
     if cursor not initialized          → cursor.resetTo(status.uidValidity)
-    else if UIDVALIDITY changed        → mark the folder's stored emails as deleted, cursor.resetTo(new)
+    else if UIDVALIDITY changed        → cursor.resetTo(new); mark the folder's stored emails as deleted
+                                         and store the reset cursor (one transaction)
     pending = cursor.lastUid == 0 ? UIDs received since today − initial window   (SEARCH SINCE)
                                   : UIDs after cursor.lastUid
     pending = sorted, distinct, only uid > cursor.lastUid

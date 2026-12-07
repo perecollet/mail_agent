@@ -1,6 +1,7 @@
 package dev.perecollet.mailagent.config;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -52,6 +53,16 @@ public record MailAgentProperties(
             @DefaultValue("P30D") Duration runRetention,
             @DefaultValue("PT30S") Duration imapTimeout,
             @DefaultValue("100000") @Min(1000) int maxBodyChars,
-            @DefaultValue("10MB") DataSize maxAttachmentSize) {
+            @DefaultValue("10MB") @NotNull DataSize maxAttachmentSize) {
+
+        @AssertTrue(message = "initial-window must be positive")
+        public boolean isInitialWindowPositive() {
+            return initialWindow != null && !initialWindow.isZero() && !initialWindow.isNegative();
+        }
+
+        @AssertTrue(message = "max-attachment-size must be positive")
+        public boolean isMaxAttachmentSizePositive() {
+            return maxAttachmentSize != null && maxAttachmentSize.toBytes() > 0;
+        }
     }
 }
