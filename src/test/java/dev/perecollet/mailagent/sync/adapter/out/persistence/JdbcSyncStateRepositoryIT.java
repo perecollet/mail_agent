@@ -1,0 +1,293 @@
+package dev.perecollet.mailagent.sync.adapter.out.persistence;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import dev.perecollet.mailagent.TestcontainersConfiguration;
+import dev.perecollet.mailagent.sync.application.port.out.EmailStore;
+import dev.perecollet.mailagent.sync.application.port.out.SyncStateRepository;
+import dev.perecollet.mailagent.sync.domain.Direction;
+import dev.perecollet.mailagent.sync.domain.EmailRecord;
+import dev.perecollet.mailagent.sync.domain.FolderCursor;
+import dev.perecollet.mailagent.sync.domain.FolderRef;
+import dev.perecollet.mailagent.sync.domain.FolderRole;
+import dev.perecollet.mailagent.sync.domain.SyncKind;
+import dev.perecollet.mailagent.sync.domain.SyncRunResult;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.List;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.boot.jdbc.test.autoconfigure.JdbcTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+/** Not wrapped in a test transaction, so that the repository's own commits are what is observed. */
+@JdbcTest
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+@Import({JdbcSyncStateRepository.class, JdbcEmailStore.class, TestcontainersConfiguration.class})
+@Transactional(propagation = Propagation.NOT_SUPPORTED)
+class JdbcSyncStateRepositoryIT {
+
+    private static final String ACCOUNT = "test";
+    private static final FolderRef INBOX = new FolderRef("INBOX", FolderRole.INBOX);
+    private static final FolderRef SENT = new FolderRef("Sent", FolderRole.SENT);
+    private static final Instant STARTED_AT = Instant.parse("2026-03-01T09:00:00Z");
+    private static final Instant FINISHED_AT = Instant.parse("2026-03-01T09:00:42Z");
+
+    @Autowired
+    private SyncStateRepository repository;
+
+    @Autowired
+    private EmailStore emailStore;
+
+    @Autowired
+    private JdbcClient jdbc;
+
+    @BeforeEach
+    void cleanTables() {
+        jdbc.sql("TRUNCATE email_attachment, email, sync_run, mail_folder, mail_account CASCADE").update();
+    }
+
+    @Test
+    void loadOrCreateCreatesAccountAndFolderWithAnUninitializedCursor() {
+        FolderCursor cursor = repository.loadOrCreate(ACCOUNT, SENT);
+
+        assertThat(cursor.folderId()).isPositive();
+        assertThat(cursor).isEqualTo(FolderCursor.uninitialized(cursor.folderId(), ACCOUNT, SENT));
+        assertThat(jdbc.sql("SELECT id FROM mail_account").query(String.class).list()).containsExactly(ACCOUNT);
+        assertThat(folderRows()).containsExactly(cursor.folderId() + "|test|Sent|SENT");
+        assertThat(lastSyncedAt(cursor.folderId())).isNull();
+    }
+
+    @Test
+    void repeatedLoadOrCreateReturnsTheSameFolderWithoutDuplicates() {
+        FolderCursor first = repository.loadOrCreate(ACCOUNT, INBOX);
+
+        FolderCursor second = repository.loadOrCreate(ACCOUNT, INBOX);
+
+        assertThat(second).isEqualTo(first);
+        assertThat(count("mail_account")).isOne();
+        assertThat(count("mail_folder")).isOne();
+    }
+
+    @Test
+    void loadOrCreateUpdatesAChangedRoleAndKeepsTheCursor() {
+        FolderCursor created = repository.loadOrCreate(ACCOUNT, new FolderRef("Archive", FolderRole.OTHER));
+        repository.save(created.resetTo(100).advancedTo(5));
+        FolderRef asSent = new FolderRef("Archive", FolderRole.SENT);
+
+        FolderCursor reloaded = repository.loadOrCreate(ACCOUNT, asSent);
+
+        assertThat(reloaded).isEqualTo(new FolderCursor(created.folderId(), ACCOUNT, asSent, 100L, 5));
+        assertThat(folderRows()).containsExactly(created.folderId() + "|test|Archive|SENT");
+    }
+
+    @Test
+    void foldersAreDistinguishedByAccountAndName() {
+        long inbox = repository.loadOrCreate(ACCOUNT, INBOX).folderId();
+        long sent = repository.loadOrCreate(ACCOUNT, SENT).folderId();
+        long otherAccount = repository.loadOrCreate("other", INBOX).folderId();
+
+        assertThat(List.of(inbox, sent, otherAccount)).doesNotHaveDuplicates();
+        assertThat(count("mail_account")).isEqualTo(2);
+        assertThat(count("mail_folder")).isEqualTo(3);
+    }
+
+    @Test
+    void savedCursorRoundTripsAndOnlyAffectsItsFolder() {
+        FolderCursor inbox = repository.loadOrCreate(ACCOUNT, INBOX);
+        FolderCursor sent = repository.loadOrCreate(ACCOUNT, SENT);
+        FolderCursor advanced = inbox.resetTo(100).advancedTo(42);
+
+        repository.save(advanced);
+
+        assertThat(repository.loadOrCreate(ACCOUNT, INBOX)).isEqualTo(advanced);
+        assertThat(repository.loadOrCreate(ACCOUNT, SENT)).isEqualTo(sent);
+        assertThat(lastSyncedAt(inbox.folderId())).isNull();
+    }
+
+    @Test
+    void saveNeverMovesBackwardsUnderTheSameUidValidity() {
+        FolderCursor base = repository.loadOrCreate(ACCOUNT, INBOX).resetTo(100);
+        repository.save(base.advancedTo(10));
+
+        repository.save(base.advancedTo(4));
+
+        assertThat(repository.loadOrCreate(ACCOUNT, INBOX).lastUid()).isEqualTo(10);
+
+        repository.save(base.advancedTo(12));
+        assertThat(repository.loadOrCreate(ACCOUNT, INBOX).lastUid()).isEqualTo(12);
+    }
+
+    @Test
+    void saveUnderADifferentUidValidityFailsAndLeavesTheCursorUnchanged() {
+        FolderCursor created = repository.loadOrCreate(ACCOUNT, INBOX);
+        FolderCursor stored = created.resetTo(100).advancedTo(10);
+        repository.save(stored);
+
+        assertThatThrownBy(() -> repository.save(created.resetTo(200).advancedTo(30)))
+                .isInstanceOf(IllegalStateException.class);
+
+        assertThat(repository.loadOrCreate(ACCOUNT, INBOX)).isEqualTo(stored);
+    }
+
+    @Test
+    void saveRejectsAnUninitializedCursor() {
+        FolderCursor created = repository.loadOrCreate(ACCOUNT, INBOX);
+        FolderCursor stored = created.resetTo(100).advancedTo(10);
+        repository.save(stored);
+
+        assertThatThrownBy(() -> repository.save(created)).isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(repository.loadOrCreate(ACCOUNT, INBOX)).isEqualTo(stored);
+    }
+
+    @Test
+    void saveForAMissingFolderFails() {
+        long missing = repository.loadOrCreate(ACCOUNT, INBOX).folderId() + 1000;
+        FolderCursor orphan = new FolderCursor(missing, ACCOUNT, INBOX, 100L, 1);
+
+        assertThatThrownBy(() -> repository.save(orphan)).isInstanceOf(IllegalStateException.class);
+
+        assertThat(count("mail_folder")).isOne();
+    }
+
+    @ParameterizedTest
+    @EnumSource(SyncKind.class)
+    void recordRunStoresASuccessfulRun(SyncKind kind) {
+        long folderId = repository.loadOrCreate(ACCOUNT, INBOX).folderId();
+
+        repository.recordRun(SyncRunResult.success(folderId, kind, STARTED_AT, FINISHED_AT, 7, 3));
+
+        assertThat(runRows()).containsExactly(new SyncRunResult(folderId, kind, STARTED_AT, FINISHED_AT, 7, 3, null));
+        assertThat(runStatuses()).containsExactly("SUCCESS");
+    }
+
+    @Test
+    void recordRunStoresOneRowPerRunIncludingFailures() {
+        long folderId = repository.loadOrCreate(ACCOUNT, INBOX).folderId();
+        SyncRunResult success = SyncRunResult.success(folderId, SyncKind.INCREMENTAL, STARTED_AT, FINISHED_AT, 1, 0);
+        SyncRunResult failure = SyncRunResult.failure(
+                folderId, SyncKind.INCREMENTAL, STARTED_AT, FINISHED_AT, 2, "Connection reset");
+
+        repository.recordRun(success);
+        repository.recordRun(failure);
+
+        assertThat(runRows()).containsExactly(success, failure);
+        assertThat(runStatuses()).containsExactly("SUCCESS", "FAILED");
+    }
+
+    @Test
+    void successfulIncrementalRunSetsLastSyncedAtToItsFinishTimeOnItsFolderOnly() {
+        long inbox = repository.loadOrCreate(ACCOUNT, INBOX).folderId();
+        long sent = repository.loadOrCreate(ACCOUNT, SENT).folderId();
+
+        repository.recordRun(
+                SyncRunResult.success(inbox, SyncKind.INCREMENTAL, STARTED_AT, FINISHED_AT, 1, 0));
+
+        assertThat(lastSyncedAt(inbox).toInstant()).isEqualTo(FINISHED_AT);
+        assertThat(lastSyncedAt(sent)).isNull();
+    }
+
+    @ParameterizedTest
+    @EnumSource(SyncKind.class)
+    void failedRunLeavesLastSyncedAtUnchanged(SyncKind kind) {
+        long folderId = folderSyncedAt(FINISHED_AT);
+
+        repository.recordRun(SyncRunResult.failure(
+                folderId, kind, FINISHED_AT.plusSeconds(60), FINISHED_AT.plusSeconds(90), 0, "Connection reset"));
+
+        assertThat(lastSyncedAt(folderId).toInstant()).isEqualTo(FINISHED_AT);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = SyncKind.class, names = {"FLAGS", "RECONCILE"})
+    void successfulNonIncrementalRunLeavesLastSyncedAtUnchanged(SyncKind kind) {
+        long folderId = folderSyncedAt(FINISHED_AT);
+
+        repository.recordRun(SyncRunResult.success(
+                folderId, kind, FINISHED_AT.plusSeconds(60), FINISHED_AT.plusSeconds(90), 0, 1));
+
+        assertThat(lastSyncedAt(folderId).toInstant()).isEqualTo(FINISHED_AT);
+    }
+
+    @ParameterizedTest
+    @EnumSource(SyncKind.class)
+    void recordRunForAMissingFolderFailsWithoutWritingARow(SyncKind kind) {
+        long missing = repository.loadOrCreate(ACCOUNT, INBOX).folderId() + 1000;
+
+        assertThatThrownBy(() -> repository.recordRun(
+                        SyncRunResult.success(missing, kind, STARTED_AT, FINISHED_AT, 0, 0)))
+                .isInstanceOf(IllegalStateException.class);
+
+        assertThat(count("sync_run")).isZero();
+    }
+
+    @Test
+    void cursorAdvancedByTheEmailStoreIsReturnedByLoadOrCreate() {
+        FolderCursor created = repository.loadOrCreate(ACCOUNT, INBOX);
+        FolderCursor advanced = created.resetTo(100).advancedTo(1);
+        EmailRecord email = new EmailRecord(
+                ACCOUNT, created.folderId(), 100, 1, "msg-1@example.com", null, List.of(), Direction.INBOUND,
+                "sender@example.org", "Example Sender", List.of("me@example.com"), List.of(), "Invented subject",
+                "invented subject", STARTED_AT, STARTED_AT, false, false, false, "Invented body", "Invented body",
+                false, null, List.of());
+
+        emailStore.storeBatch(List.of(email), advanced);
+
+        assertThat(repository.loadOrCreate(ACCOUNT, INBOX)).isEqualTo(advanced);
+        assertThat(count("email")).isOne();
+    }
+
+    private long folderSyncedAt(Instant finishedAt) {
+        long folderId = repository.loadOrCreate(ACCOUNT, INBOX).folderId();
+        repository.recordRun(
+                SyncRunResult.success(folderId, SyncKind.INCREMENTAL, STARTED_AT, finishedAt, 0, 0));
+        return folderId;
+    }
+
+    private List<String> folderRows() {
+        return jdbc.sql("SELECT concat_ws('|', id, account_id, name, role) FROM mail_folder ORDER BY id")
+                .query(String.class)
+                .list();
+    }
+
+    private long count(String table) {
+        return jdbc.sql("SELECT count(*) FROM " + table).query(Long.class).single();
+    }
+
+    private OffsetDateTime lastSyncedAt(long folderId) {
+        return jdbc.sql("SELECT last_synced_at FROM mail_folder WHERE id = ?")
+                .param(folderId)
+                .query((rs, n) -> new Timestamped(rs.getObject(1, OffsetDateTime.class)))
+                .single()
+                .at();
+    }
+
+    private List<SyncRunResult> runRows() {
+        return jdbc.sql("SELECT * FROM sync_run ORDER BY id")
+                .query((rs, n) -> new SyncRunResult(
+                        rs.getLong("folder_id"),
+                        SyncKind.valueOf(rs.getString("kind")),
+                        rs.getObject("started_at", OffsetDateTime.class).toInstant(),
+                        rs.getObject("finished_at", OffsetDateTime.class).toInstant(),
+                        rs.getInt("messages_fetched"),
+                        rs.getInt("messages_updated"),
+                        rs.getString("error_message")))
+                .list();
+    }
+
+    private List<String> runStatuses() {
+        return jdbc.sql("SELECT status FROM sync_run ORDER BY id").query(String.class).list();
+    }
+
+    /** Wraps a nullable column: {@code single()} rejects a null row value. */
+    private record Timestamped(OffsetDateTime at) {}
+}
