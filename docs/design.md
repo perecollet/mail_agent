@@ -83,6 +83,7 @@ dev.perecollet.mailagent
 │   │   ├── SubjectNormalizer          strips Re:/Fwd:/RV:… prefixes; detects forwards
 │   │   └── MessageIds                 normalizes Message-ID / In-Reply-To / References
 │   ├── application/
+│   │   ├── port/in/   SyncMailbox
 │   │   ├── port/out/  MailServerReader, MailboxSession, MailServerException, EmailStore, SyncStateRepository
 │   │   └── service/   MailboxSyncService, SyncSettings
 │   └── adapter/

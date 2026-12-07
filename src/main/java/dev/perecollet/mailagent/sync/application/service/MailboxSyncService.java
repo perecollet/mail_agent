@@ -1,0 +1,173 @@
+package dev.perecollet.mailagent.sync.application.service;
+
+import dev.perecollet.mailagent.sync.application.port.in.SyncMailbox;
+import dev.perecollet.mailagent.sync.application.port.out.EmailStore;
+import dev.perecollet.mailagent.sync.application.port.out.MailServerReader;
+import dev.perecollet.mailagent.sync.application.port.out.MailboxSession;
+import dev.perecollet.mailagent.sync.application.port.out.SyncStateRepository;
+import dev.perecollet.mailagent.sync.domain.EmailRecord;
+import dev.perecollet.mailagent.sync.domain.FolderCursor;
+import dev.perecollet.mailagent.sync.domain.FolderRef;
+import dev.perecollet.mailagent.sync.domain.MailAccount;
+import dev.perecollet.mailagent.sync.domain.MailboxStatus;
+import dev.perecollet.mailagent.sync.domain.MessageNormalizer;
+import dev.perecollet.mailagent.sync.domain.SyncKind;
+import dev.perecollet.mailagent.sync.domain.SyncRunResult;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Incremental sync (design §5.2). Each batch of emails is stored together with the cursor advanced past it,
+ * so a pass interrupted by a failure resumes where it stopped, and the cursor never moves backwards.
+ */
+public class MailboxSyncService implements SyncMailbox {
+
+    private static final Logger log = LoggerFactory.getLogger(MailboxSyncService.class);
+    private static final int MAX_ERROR_LENGTH = 1000;
+
+    private final MailServerReader mailServer;
+    private final EmailStore emailStore;
+    private final SyncStateRepository syncState;
+    private final MessageNormalizer normalizer;
+    private final SyncSettings settings;
+    private final Clock clock;
+
+    public MailboxSyncService(
+            MailServerReader mailServer,
+            EmailStore emailStore,
+            SyncStateRepository syncState,
+            MessageNormalizer normalizer,
+            SyncSettings settings,
+            Clock clock) {
+        this.mailServer = Objects.requireNonNull(mailServer, "mailServer");
+        this.emailStore = Objects.requireNonNull(emailStore, "emailStore");
+        this.syncState = Objects.requireNonNull(syncState, "syncState");
+        this.normalizer = Objects.requireNonNull(normalizer, "normalizer");
+        this.settings = Objects.requireNonNull(settings, "settings");
+        this.clock = Objects.requireNonNull(clock, "clock");
+    }
+
+    @Override
+    public List<SyncRunResult> syncAccount(MailAccount account) {
+        List<SyncRunResult> results = new ArrayList<>();
+        MailboxSession session = mailServer.open(account);
+        try {
+            for (FolderRef folder : session.resolveFolders(account.folders())) {
+                FolderCursor cursor;
+                try {
+                    cursor = syncState.loadOrCreate(account.id(), folder);
+                } catch (RuntimeException e) {
+                    log.error("Cannot register folder {} of account {}", folder.name(), account.id(), e);
+                    continue;
+                }
+                SyncRunResult result = syncFolder(session, cursor);
+                results.add(result);
+                try {
+                    syncState.recordRun(result);
+                } catch (RuntimeException e) {
+                    log.error("Cannot record the sync run of {} in account {}", folder.name(), account.id(), e);
+                }
+            }
+        } finally {
+            closeQuietly(session, account);
+        }
+        return results;
+    }
+
+    /** The folders are already stored and recorded: a failing logout must not lose their results. */
+    private static void closeQuietly(MailboxSession session, MailAccount account) {
+        try {
+            session.close();
+        } catch (RuntimeException e) {
+            log.warn("Cannot close the session of account {}", account.id(), e);
+        }
+    }
+
+    private SyncRunResult syncFolder(MailboxSession session, FolderCursor stored) {
+        Instant startedAt = clock.instant();
+        FolderPass pass = new FolderPass(session, stored);
+        try {
+            pass.run();
+            log.info("Synced {} of account {}: {} messages fetched",
+                    stored.folderName(), stored.accountId(), pass.fetched);
+            return SyncRunResult.success(
+                    stored.folderId(), SyncKind.INCREMENTAL, startedAt, clock.instant(), pass.fetched, 0);
+        } catch (RuntimeException e) {
+            log.error("Sync of {} of account {} failed after {} messages",
+                    stored.folderName(), stored.accountId(), pass.fetched, e);
+            return SyncRunResult.failure(
+                    stored.folderId(), SyncKind.INCREMENTAL, startedAt, clock.instant(), pass.fetched, describe(e));
+        }
+    }
+
+    private static String describe(RuntimeException e) {
+        String message = e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
+        return message.length() <= MAX_ERROR_LENGTH ? message : message.substring(0, MAX_ERROR_LENGTH);
+    }
+
+    /** One pass over one folder; keeps the count of stored messages so a failure can report it. */
+    private final class FolderPass {
+
+        private final MailboxSession session;
+        private FolderCursor cursor;
+        private int fetched;
+
+        FolderPass(MailboxSession session, FolderCursor cursor) {
+            this.session = session;
+            this.cursor = cursor;
+        }
+
+        void run() {
+            FolderRef folder = cursor.folder();
+            MailboxStatus status = session.status(folder);
+
+            if (!cursor.isInitialized()) {
+                cursor = cursor.resetTo(status.uidValidity());
+                syncState.save(cursor);
+            } else if (!cursor.isValidFor(status.uidValidity())) {
+                log.warn("UIDVALIDITY of {} in account {} changed; importing the folder again",
+                        folder.name(), cursor.accountId());
+                cursor = cursor.resetTo(status.uidValidity());
+                emailStore.resetFolder(cursor);
+            }
+
+            List<Long> pending = status.isEmpty() ? List.of() : pendingUids(folder);
+            for (int from = 0; from < pending.size(); from += settings.batchSize()) {
+                storeBatch(folder, pending.subList(from, Math.min(from + settings.batchSize(), pending.size())));
+            }
+
+            if (status.hasUidNext()) {
+                FolderCursor jumped = cursor.advancedTo(status.uidNext() - 1);
+                if (!jumped.equals(cursor)) {
+                    cursor = jumped;
+                    syncState.save(cursor);
+                }
+            }
+        }
+
+        private List<Long> pendingUids(FolderRef folder) {
+            List<Long> found = cursor.needsInitialSync()
+                    ? session.uidsSince(folder, LocalDate.now(clock).minus(settings.initialWindow()))
+                    : session.uidsAfter(folder, cursor.lastUid());
+            long lastUid = cursor.lastUid();
+            return found.stream().filter(uid -> uid > lastUid).distinct().sorted().toList();
+        }
+
+        private void storeBatch(FolderRef folder, List<Long> uids) {
+            long uidValidity = cursor.uidValidity();
+            List<EmailRecord> records = session.fetch(folder, uids).stream()
+                    .map(message -> normalizer.normalize(message, cursor.accountId(), cursor.folderId(), uidValidity))
+                    .toList();
+            FolderCursor advanced = cursor.advancedTo(uids.getLast());
+            emailStore.storeBatch(records, advanced);
+            cursor = advanced;
+            fetched += records.size();
+        }
+    }
+}
