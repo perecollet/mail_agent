@@ -1,0 +1,205 @@
+package dev.perecollet.mailagent.sync.adapter.out.persistence;
+
+import dev.perecollet.mailagent.sync.application.port.out.EmailStore;
+import dev.perecollet.mailagent.sync.domain.EmailRecord;
+import dev.perecollet.mailagent.sync.domain.FetchedAttachment;
+import dev.perecollet.mailagent.sync.domain.FolderCursor;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * Stores normalized emails in {@code email} and {@code email_attachment}, and moves the folder cursor in
+ * {@code mail_folder}, with explicit Postgres SQL (design D3, D4).
+ *
+ * <p>Idempotent: an email already stored under the same {@code (folder_id, uid_validity, uid)} is skipped with
+ * {@code ON CONFLICT DO NOTHING}, and its attachments are only inserted together with a new email row.
+ * {@code search_vector} is a generated column and is never written here. The folder row must already exist; it
+ * is created by the sync state repository.
+ */
+@Repository
+public class JdbcEmailStore implements EmailStore {
+
+    private static final String INSERT_EMAIL = """
+            INSERT INTO email (
+                account_id, folder_id, uid_validity, uid,
+                message_id, in_reply_to, references_ids,
+                direction, from_address, from_name, to_addresses, cc_addresses,
+                subject, subject_normalized, sent_at, received_at,
+                is_seen, is_provider_important, has_list_unsubscribe, has_attachments,
+                body_text, body_stripped, body_truncated, attachment_text, flags_synced_at)
+            VALUES (
+                :accountId, :folderId, :uidValidity, :uid,
+                :messageId, :inReplyTo, :referencesIds,
+                :direction, :fromAddress, :fromName, :toAddresses, :ccAddresses,
+                :subject, :subjectNormalized, :sentAt, :receivedAt,
+                :seen, :providerImportant, :hasListUnsubscribe, :hasAttachments,
+                :bodyText, :bodyStripped, :bodyTruncated, :attachmentText, now())
+            ON CONFLICT (folder_id, uid_validity, uid) DO NOTHING
+            RETURNING id
+            """;
+
+    private static final String INSERT_ATTACHMENT = """
+            INSERT INTO email_attachment (
+                email_id, part_path, file_name, content_type, size_bytes, is_inline, extraction_status)
+            VALUES (:emailId, :partPath, :fileName, :contentType, :sizeBytes, :inline, :extractionStatus)
+            """;
+
+    /**
+     * Moves the cursor forward only: under the same UIDVALIDITY the stored {@code last_uid} is kept when it is
+     * already higher (a retried or out-of-order batch never rewinds it).
+     */
+    private static final String ADVANCE_CURSOR = """
+            UPDATE mail_folder
+               SET last_uid = CASE WHEN uid_validity = :uidValidity THEN GREATEST(last_uid, :lastUid)
+                                   ELSE :lastUid END,
+                   uid_validity = :uidValidity
+             WHERE id = :folderId
+            """;
+
+    private static final String MARK_OTHER_UID_VALIDITY_DELETED = """
+            UPDATE email
+               SET deleted_at = now()
+             WHERE folder_id = :folderId
+               AND uid_validity <> :uidValidity
+               AND deleted_at IS NULL
+            """;
+
+    private static final String RESET_CURSOR = """
+            UPDATE mail_folder
+               SET uid_validity = :uidValidity,
+                   last_uid = 0
+             WHERE id = :folderId
+            """;
+
+    private final JdbcClient jdbcClient;
+
+    public JdbcEmailStore(JdbcClient jdbcClient) {
+        this.jdbcClient = Objects.requireNonNull(jdbcClient, "jdbcClient");
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Precondition: the cursor's UIDVALIDITY is the folder's current one. A different UIDVALIDITY replaces the
+     * stored one without marking the old emails as deleted; UIDVALIDITY changes must go through
+     * {@link #resetFolder} first.
+     */
+    @Override
+    @Transactional
+    public void storeBatch(List<EmailRecord> emails, FolderCursor advancedCursor) {
+        Objects.requireNonNull(emails, "emails");
+        long uidValidity = requireInitialized(advancedCursor);
+        for (EmailRecord email : emails) {
+            if (email.folderId() != advancedCursor.folderId() || email.uidValidity() != uidValidity) {
+                throw new IllegalArgumentException("Email %s does not belong to cursor of folder %d under UIDVALIDITY %d"
+                        .formatted(email, advancedCursor.folderId(), uidValidity));
+            }
+        }
+        // Cursor first: a missing folder fails fast with a clear error instead of a foreign-key violation.
+        // Same transaction, so the order does not change what is committed.
+        int updated = jdbcClient.sql(ADVANCE_CURSOR)
+                .param("folderId", advancedCursor.folderId())
+                .param("uidValidity", uidValidity)
+                .param("lastUid", advancedCursor.lastUid())
+                .update();
+        requireFolderRow(updated, advancedCursor.folderId());
+        for (EmailRecord email : emails) {
+            insertEmail(email).ifPresent(emailId -> insertAttachments(emailId, email.attachments()));
+        }
+    }
+
+    @Override
+    @Transactional
+    public int resetFolder(FolderCursor resetCursor) {
+        long uidValidity = requireInitialized(resetCursor);
+        if (resetCursor.lastUid() != 0L) {
+            throw new IllegalArgumentException("A reset cursor must have lastUid 0: " + resetCursor.lastUid());
+        }
+        int marked = jdbcClient.sql(MARK_OTHER_UID_VALIDITY_DELETED)
+                .param("folderId", resetCursor.folderId())
+                .param("uidValidity", uidValidity)
+                .update();
+        int updated = jdbcClient.sql(RESET_CURSOR)
+                .param("folderId", resetCursor.folderId())
+                .param("uidValidity", uidValidity)
+                .update();
+        requireFolderRow(updated, resetCursor.folderId());
+        return marked;
+    }
+
+    /** Returns the id of the new row, or empty when the email was already stored. */
+    private Optional<Long> insertEmail(EmailRecord email) {
+        return jdbcClient.sql(INSERT_EMAIL)
+                .param("accountId", email.accountId())
+                .param("folderId", email.folderId())
+                .param("uidValidity", email.uidValidity())
+                .param("uid", email.uid())
+                .param("messageId", email.messageId())
+                .param("inReplyTo", email.inReplyTo())
+                .param("referencesIds", toTextArray(email.referencesIds()))
+                .param("direction", email.direction().name())
+                .param("fromAddress", email.fromAddress())
+                .param("fromName", email.fromName())
+                .param("toAddresses", toTextArray(email.toAddresses()))
+                .param("ccAddresses", toTextArray(email.ccAddresses()))
+                .param("subject", email.subject())
+                .param("subjectNormalized", email.subjectNormalized())
+                .param("sentAt", toTimestamp(email.sentAt()))
+                .param("receivedAt", toTimestamp(email.receivedAt()))
+                .param("seen", email.seen())
+                .param("providerImportant", email.providerImportant())
+                .param("hasListUnsubscribe", email.hasListUnsubscribe())
+                .param("hasAttachments", email.hasAttachments())
+                .param("bodyText", email.bodyText())
+                .param("bodyStripped", email.bodyStripped())
+                .param("bodyTruncated", email.bodyTruncated())
+                .param("attachmentText", email.attachmentText())
+                .query(Long.class)
+                .optional();
+    }
+
+    private void insertAttachments(long emailId, List<FetchedAttachment> attachments) {
+        for (FetchedAttachment attachment : attachments) {
+            jdbcClient.sql(INSERT_ATTACHMENT)
+                    .param("emailId", emailId)
+                    .param("partPath", attachment.partPath())
+                    .param("fileName", attachment.fileName())
+                    .param("contentType", attachment.contentType())
+                    .param("sizeBytes", attachment.sizeBytes())
+                    .param("inline", attachment.inline())
+                    .param("extractionStatus", attachment.extractionStatus().name())
+                    .update();
+        }
+    }
+
+    private static long requireInitialized(FolderCursor cursor) {
+        Objects.requireNonNull(cursor, "cursor");
+        if (!cursor.isInitialized()) {
+            throw new IllegalArgumentException("Cursor of folder %d has no UIDVALIDITY".formatted(cursor.folderId()));
+        }
+        return cursor.uidValidity();
+    }
+
+    private static void requireFolderRow(int updatedRows, long folderId) {
+        if (updatedRows != 1) {
+            throw new IllegalStateException("Folder %d does not exist in mail_folder".formatted(folderId));
+        }
+    }
+
+    /** PgJDBC binds {@code String[]} as a Postgres array, which the {@code text[]} columns accept. */
+    private static String[] toTextArray(List<String> values) {
+        return values.toArray(String[]::new);
+    }
+
+    /** PgJDBC binds {@link OffsetDateTime} to {@code timestamptz}; it has no mapping for {@link Instant}. */
+    private static OffsetDateTime toTimestamp(Instant instant) {
+        return instant == null ? null : instant.atOffset(ZoneOffset.UTC);
+    }
+}
