@@ -55,7 +55,7 @@ dev.perecollet.mailagent
 ├── config/                            cross-cutting configuration
 │   ├── MailAgentProperties            mailagent.* (accounts, sync, timezone)
 │   ├── ClockConfig                    Clock in mailagent.timezone (injectable in tests)
-│   └── SyncConfig                     SyncSettings built from mailagent.sync.*
+│   └── SyncConfig                     SyncSettings and ImapSettings built from mailagent.sync.*
 │
 ├── mail/                              read side: queries over the indexed mailbox
 │   ├── domain/
@@ -89,7 +89,7 @@ dev.perecollet.mailagent
 │   └── adapter/
 │       ├── in/scheduler/   SyncScheduler                      (@Scheduled)
 │       └── out/
-│           ├── imap/         AngusMailServerReader, MimeParser, HtmlToText (implements HtmlTextConverter), PdfTextExtractor, AttachmentFetcher
+│           ├── imap/         AngusMailServerReader, AngusMailboxSession, ImapSettings, MimeParser, HtmlToText (implements HtmlTextConverter), PdfTextExtractor, AttachmentFetcher (#37)
 │           └── persistence/  JdbcEmailStore, JdbcSyncStateRepository
 │
 ├── agent/                             tool-use loop
@@ -165,7 +165,7 @@ user has written to), resolved with a subquery over `OUTBOUND` emails.
 Later turns never carry email content, which saves tokens and keeps an injection from persisting in history.
 
 **D9. Single-threaded scheduler.** `spring.task.scheduling.pool.size: 1`, so the incremental sync and the
-daily reconciliation never run concurrently, never open two connections to the same account and never race
+daily reconciliation never run concurrently, never open two sessions on the same account at once and never race
 on a folder cursor. `spring.threads.virtual.enabled` stays off: with it, every scheduled task would run on its
 own virtual thread and they could overlap.
 
@@ -190,7 +190,7 @@ The cron uses the `zone` attribute of `@Scheduled` with `mailagent.timezone`: th
 ### 5.2 Incremental sync of one folder
 
 ```
-open session (one IMAP connection per account per cycle)
+open session (one Store per account per cycle; each open folder uses its own connection)
 resolve configured folders (\Sent → real name via RFC 6154 special-use attribute)
 for each folder:
     cursor  = stored cursor, or an uninitialized one the first time
@@ -228,7 +228,18 @@ Rules:
   `SyncStateRepository.recordRun` together with its `sync_run` row. Failed runs and `FLAGS`/`RECONCILE` runs
   leave it unchanged.
 - **Gmail:** `INBOX` and the folder flagged `\Sent` (`[Gmail]/Sent Mail` in English accounts). The real name
-  depends on the account language, hence special-use detection.
+  depends on the account language, hence special-use detection. Gmail hosts (`imap.gmail.com`,
+  `imap.googlemail.com`) are opened with the Angus `gimaps` store, which exposes the `\Important` label; other
+  accounts use `imaps` (or `imap` without SSL).
+- **Fetch:** messages are prefetched in one round trip (envelope, flags, body structure, UID, INTERNALDATE, the
+  thread and `List-Unsubscribe` headers, Gmail labels), never as whole messages; bodies and PDFs are then read
+  part by part with `BODY.PEEK`.
+- **Failures while fetching:**
+  - A server `NO`/`BAD` on a body or attachment fetch degrades that message to a missing body or a `FAILED`
+    attachment and is logged as a warning (UID and exception type only); the rest of the batch is stored.
+  - Connection failures, and failures of `SEARCH`, `UID FETCH` of the UID list or the prefetch, fail the folder
+    pass: nothing of the batch is stored and the cursor does not move.
+  - Messages expunged before or while they are read are skipped; reconciliation marks anything left behind.
 
 ### 5.3 Flags
 

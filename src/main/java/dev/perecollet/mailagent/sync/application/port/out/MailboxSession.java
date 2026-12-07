@@ -7,8 +7,9 @@ import java.time.LocalDate;
 import java.util.List;
 
 /**
- * One read-only connection to one account, used for a whole sync cycle. Follows the read-only contract of
- * {@link MailServerReader}. Every method throws {@link MailServerException} when the server fails.
+ * One read-only session on one account, used for a whole sync cycle; an implementation may use several
+ * connections (for example one per open folder). Follows the read-only contract of {@link MailServerReader}.
+ * Every method throws {@link MailServerException} when the server fails.
  */
 public interface MailboxSession extends AutoCloseable {
 
@@ -33,7 +34,7 @@ public interface MailboxSession extends AutoCloseable {
     /** Fetches the given messages without marking them as read. UIDs no longer on the server are skipped. */
     List<FetchedMessage> fetch(FolderRef folder, List<Long> uids);
 
-    /** Closes the connection; failures are not reported to the caller. */
+    /** Closes the session and its connections; failures are not reported to the caller. */
     @Override
     void close();
 }
