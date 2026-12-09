@@ -12,9 +12,15 @@ import java.util.Objects;
  * @param maxBodyChars           bodies and attachment text are truncated to this length
  * @param maxAttachmentSizeBytes larger attachments are not downloaded for text extraction
  * @param flagsWindow            read status is refreshed for emails received within this window
+ * @param runRetention           {@code sync_run} rows older than this are deleted daily
  */
 public record SyncSettings(
-        int batchSize, Period initialWindow, int maxBodyChars, long maxAttachmentSizeBytes, Duration flagsWindow) {
+        int batchSize,
+        Period initialWindow,
+        int maxBodyChars,
+        long maxAttachmentSizeBytes,
+        Duration flagsWindow,
+        Duration runRetention) {
 
     public SyncSettings {
         if (batchSize < 1) {
@@ -33,6 +39,10 @@ public record SyncSettings(
         Objects.requireNonNull(flagsWindow, "flagsWindow");
         if (flagsWindow.isZero() || flagsWindow.isNegative()) {
             throw new IllegalArgumentException("flagsWindow must be positive: " + flagsWindow);
+        }
+        Objects.requireNonNull(runRetention, "runRetention");
+        if (runRetention.isZero() || runRetention.isNegative()) {
+            throw new IllegalArgumentException("runRetention must be positive: " + runRetention);
         }
     }
 }

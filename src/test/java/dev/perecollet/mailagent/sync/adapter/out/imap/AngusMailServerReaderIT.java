@@ -59,7 +59,7 @@ class AngusMailServerReaderIT {
     private static final FolderRef INBOX = new FolderRef("INBOX", FolderRole.INBOX);
 
     private final AngusMailServerReader reader = new AngusMailServerReader(
-            new MimeParser(new PdfTextExtractor(), new SyncSettings(50, Period.ofMonths(6), 100_000, 10_000_000, Duration.ofDays(7))),
+            new MimeParser(new PdfTextExtractor(), new SyncSettings(50, Period.ofMonths(6), 100_000, 10_000_000, Duration.ofDays(7), Duration.ofDays(30))),
             new ImapSettings(Duration.ofSeconds(10)));
 
     /** UIDs of the seeded plain text, HTML and PDF messages, as seen by an independent connection. */
@@ -219,6 +219,36 @@ class AngusMailServerReaderIT {
 
         try (MailboxSession session = reader.open(account(PASSWORD))) {
             assertThat(session.flags(INBOX, List.of(uids.get(0)))).containsExactly(new FlagState(uids.get(0), false));
+        }
+    }
+
+    @Test
+    void allUidsListsTheFolderAndDropsAMessageExpungedByAnotherClient() throws Exception {
+        try (MailboxSession session = reader.open(account(PASSWORD))) {
+            assertThat(session.allUids(INBOX)).containsExactlyElementsOf(uids);
+        }
+        onServer(store -> {
+            Folder inbox = store.getFolder("INBOX");
+            inbox.open(Folder.READ_WRITE);
+            inbox.getMessage(2).setFlag(Flags.Flag.DELETED, true);
+            inbox.close(true);
+        });
+        Map<String, List<ServerMessage>> before = snapshot();
+        assertThat(inbox(before)).hasSize(2);
+
+        try (MailboxSession session = reader.open(account(PASSWORD))) {
+            assertThat(session.allUids(INBOX)).containsExactly(uids.get(0), uids.get(2));
+        }
+
+        assertThat(snapshot()).isEqualTo(before);
+    }
+
+    @Test
+    void allUidsOfAnEmptyFolderIsEmpty() throws Exception {
+        onServer(store -> store.getFolder("Archive").create(Folder.HOLDS_MESSAGES));
+
+        try (MailboxSession session = reader.open(account(PASSWORD))) {
+            assertThat(session.allUids(new FolderRef("Archive", FolderRole.OTHER))).isEmpty();
         }
     }
 

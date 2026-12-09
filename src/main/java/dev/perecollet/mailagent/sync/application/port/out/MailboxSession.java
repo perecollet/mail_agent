@@ -36,6 +36,11 @@ public interface MailboxSession extends AutoCloseable {
     List<FetchedMessage> fetch(FolderRef folder, List<Long> uids);
 
     /**
+     * UIDs of every message in the folder ({@code UID FETCH 1:* (UID)}), for reconciliation. Only UIDs are read.
+     */
+    List<Long> allUids(FolderRef folder);
+
+    /**
      * Reads the current {@code \Seen} flag of the given messages ({@code UID FETCH … FLAGS}) without changing it.
      * UIDs no longer on the server are absent from the result.
      */

@@ -14,6 +14,7 @@ import java.time.ZoneId;
 import java.util.List;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
+import org.springframework.scheduling.support.CronExpression;
 import org.springframework.util.unit.DataSize;
 import org.springframework.validation.annotation.Validated;
 
@@ -63,6 +64,16 @@ public record MailAgentProperties(
         @AssertTrue(message = "flags-window must be positive")
         public boolean isFlagsWindowPositive() {
             return flagsWindow != null && !flagsWindow.isZero() && !flagsWindow.isNegative();
+        }
+
+        @AssertTrue(message = "run-retention must be positive")
+        public boolean isRunRetentionPositive() {
+            return runRetention != null && !runRetention.isZero() && !runRetention.isNegative();
+        }
+
+        @AssertTrue(message = "reconcile-cron must be a valid cron expression")
+        public boolean isReconcileCronValid() {
+            return reconcileCron != null && CronExpression.isValidExpression(reconcileCron);
         }
 
         @AssertTrue(message = "initial-delay must not be negative")

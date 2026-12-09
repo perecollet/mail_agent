@@ -85,9 +85,9 @@ dev.perecollet.mailagent
 │   │   ├── SubjectNormalizer          strips Re:/Fwd:/RV:… prefixes; detects forwards
 │   │   └── MessageIds                 normalizes Message-ID / In-Reply-To / References
 │   ├── application/
-│   │   ├── port/in/   SyncMailbox
+│   │   ├── port/in/   SyncMailbox, ReconcileMailbox, CleanupSyncRuns
 │   │   ├── port/out/  MailServerReader, MailboxSession, MailServerException, EmailStore, SyncStateRepository
-│   │   └── service/   MailboxSyncService, SyncSettings
+│   │   └── service/   MailboxSyncService, MailboxReconcileService, SyncRunCleanupService, SyncSettings
 │   └── adapter/
 │       ├── in/scheduler/   SyncScheduler                      (@Scheduled)
 │       └── out/
@@ -268,12 +268,20 @@ only after a successful incremental pass of the folder, with its cursor after an
 
 ### 5.4 Reconciliation
 
-`UID SEARCH ALL` per folder; stored, non-deleted UIDs of the current UIDVALIDITY that are not on the server get
-`deleted_at`. Safety rules:
+`SyncScheduler.reconcileAll` runs daily on the cron `reconcile-cron` in `mailagent.timezone`. Per folder, the
+server's UIDs are listed (UID-only `UID FETCH 1:* (UID)` on the `READ_ONLY` folder); stored, non-deleted UIDs of the
+current UIDVALIDITY that are not on the server get `deleted_at`. Each folder is recorded as a `RECONCILE` run:
+`messages_fetched` = UIDs listed by the server, `messages_updated` = emails marked as deleted. Safety rules:
 
-- Skipped when UIDVALIDITY changed: the next incremental sync handles it.
-- If the server lists no UIDs for a folder whose message count is not zero, the run fails instead of marking
-  everything as deleted.
+- Skipped without a run when the folder was never synchronized, or when UIDVALIDITY changed: the next incremental
+  sync handles it.
+- If the server lists no UIDs for a folder whose message count is not zero, or lists more than 5 % fewer UIDs
+  than the folder's message count, the run fails and marks nothing. A false deletion is irreversible (rows are
+  never revived and the cursor is already past the UID), so an incomplete listing must not count as deletions.
+  A small shortfall, such as a message expunged between `STATUS` and the listing, passes.
+- Marking is idempotent and never revives a row: already deleted emails keep their `deleted_at`.
+- A failing folder or account does not stop the others. After every account, the `sync_run` cleanup always runs:
+  rows that started more than `run-retention` (30 days) ago are deleted.
 
 ### 5.5 Normalization (`MessageNormalizer`)
 
@@ -324,7 +332,9 @@ An applied migration is never edited: every change is a new `V<n>__<description>
 - **V1 (`V1__mail_index.sql`)** — mail index, accessed with `JdbcClient`:
   - `mail_account`: account ids only; connection settings live in the environment.
   - `mail_folder`: folder, role (`INBOX`/`SENT`/`OTHER`) and IMAP cursor (`uid_validity`, `last_uid`,
-    `highest_modseq`, `last_synced_at`, `last_reconciled_at`).
+    `highest_modseq`, `last_synced_at`, `last_reconciled_at`). `last_synced_at` is the end of the last successful
+    incremental pass and `last_reconciled_at` the end of the last successful reconciliation; both are written by
+    `SyncStateRepository.recordRun`.
   - `email`: one row per (folder, UIDVALIDITY, UID); thread headers, direction, addresses, subject, dates
     (`sent_at` from the `Date` header, `received_at` from INTERNALDATE), flags and signals, `body_text`,
     `body_stripped`, `attachment_text`, generated `search_vector`, `deleted_at`.

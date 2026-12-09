@@ -1,11 +1,15 @@
 package dev.perecollet.mailagent.config;
 
 import dev.perecollet.mailagent.sync.adapter.out.imap.ImapSettings;
+import dev.perecollet.mailagent.sync.application.port.in.CleanupSyncRuns;
+import dev.perecollet.mailagent.sync.application.port.in.ReconcileMailbox;
 import dev.perecollet.mailagent.sync.application.port.in.SyncMailbox;
 import dev.perecollet.mailagent.sync.application.port.out.EmailStore;
 import dev.perecollet.mailagent.sync.application.port.out.MailServerReader;
 import dev.perecollet.mailagent.sync.application.port.out.SyncStateRepository;
+import dev.perecollet.mailagent.sync.application.service.MailboxReconcileService;
 import dev.perecollet.mailagent.sync.application.service.MailboxSyncService;
+import dev.perecollet.mailagent.sync.application.service.SyncRunCleanupService;
 import dev.perecollet.mailagent.sync.application.service.SyncSettings;
 import dev.perecollet.mailagent.sync.domain.HtmlTextConverter;
 import dev.perecollet.mailagent.sync.domain.MailAccount;
@@ -16,9 +20,9 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * Wires the sync context from {@code mailagent.*}: the configured accounts, the settings of the use case and its
- * IMAP adapter, the message normalizer and the incremental sync use case. Domain and application classes stay free
- * of Spring; they are built here.
+ * Wires the sync context from {@code mailagent.*}: the configured accounts, the settings of the use cases and the
+ * IMAP adapter, the message normalizer and the sync, reconciliation and run-cleanup use cases. Domain and
+ * application classes stay free of Spring; they are built here.
  */
 @Configuration(proxyBeanMethods = false)
 public class SyncConfig {
@@ -58,6 +62,20 @@ public class SyncConfig {
                 mailServerReader, emailStore, syncStateRepository, messageNormalizer, syncSettings, clock);
     }
 
+    @Bean
+    ReconcileMailbox reconcileMailbox(
+            MailServerReader mailServerReader,
+            EmailStore emailStore,
+            SyncStateRepository syncStateRepository,
+            Clock clock) {
+        return new MailboxReconcileService(mailServerReader, emailStore, syncStateRepository, clock);
+    }
+
+    @Bean
+    CleanupSyncRuns cleanupSyncRuns(SyncStateRepository syncStateRepository, SyncSettings syncSettings, Clock clock) {
+        return new SyncRunCleanupService(syncStateRepository, syncSettings, clock);
+    }
+
     private static MailAccount toAccount(MailAgentProperties.Account account) {
         return new MailAccount(
                 account.id(),
@@ -76,6 +94,7 @@ public class SyncConfig {
                 sync.initialWindow(),
                 sync.maxBodyChars(),
                 sync.maxAttachmentSize().toBytes(),
-                sync.flagsWindow());
+                sync.flagsWindow(),
+                sync.runRetention());
     }
 }

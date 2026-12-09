@@ -3,6 +3,7 @@ package dev.perecollet.mailagent.sync.application.port.out;
 import dev.perecollet.mailagent.sync.domain.FolderCursor;
 import dev.perecollet.mailagent.sync.domain.FolderRef;
 import dev.perecollet.mailagent.sync.domain.SyncRunResult;
+import java.time.Instant;
 
 /** Folder cursors and the history of sync runs. */
 public interface SyncStateRepository {
@@ -26,10 +27,18 @@ public interface SyncStateRepository {
     void save(FolderCursor cursor);
 
     /**
-     * Records one run of one folder. After a successful {@code INCREMENTAL} run it also sets the folder's
-     * {@code last_synced_at} to the end of the run, in the same transaction.
+     * Records one run of one folder. In the same transaction, a successful {@code INCREMENTAL} run also sets the
+     * folder's {@code last_synced_at}, and a successful {@code RECONCILE} run its {@code last_reconciled_at}, to the
+     * end of the run. {@code FLAGS} runs and failed runs touch neither.
      *
      * @throws IllegalStateException if the folder does not exist
      */
     void recordRun(SyncRunResult result);
+
+    /**
+     * Deletes the runs that started before {@code before}.
+     *
+     * @return the number of runs deleted
+     */
+    int deleteRunsBefore(Instant before);
 }
