@@ -86,7 +86,7 @@ class MailboxSyncServiceTest {
     @BeforeEach
     void setUp() {
         var normalizer = new MessageNormalizer(new OwnAddresses(List.of("me@example.org")), PLAIN_HTML, 100_000);
-        var settings = new SyncSettings(50, Period.ofMonths(6), 100_000, 10L * 1024 * 1024, Duration.ofDays(7));
+        var settings = new SyncSettings(50, Period.ofMonths(6), 100_000, 10L * 1024 * 1024, Duration.ofDays(7), Duration.ofDays(30));
         service = new MailboxSyncService(mailServer, emailStore, syncState, normalizer, settings, CLOCK);
         when(mailServer.open(ACCOUNT)).thenReturn(session);
     }

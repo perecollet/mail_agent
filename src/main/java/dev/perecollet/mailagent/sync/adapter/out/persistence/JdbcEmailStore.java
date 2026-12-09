@@ -8,6 +8,7 @@ import dev.perecollet.mailagent.sync.domain.FolderCursor;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -110,6 +111,27 @@ public class JdbcEmailStore implements EmailStore {
             RETURNING prev.is_seen <> f.seen
             """;
 
+    private static final String LIVE_UIDS = """
+            SELECT uid
+              FROM email
+             WHERE folder_id = :folderId
+               AND uid_validity = :uidValidity
+               AND deleted_at IS NULL
+             ORDER BY uid
+            """;
+
+    private static final String MARK_DELETED = """
+            UPDATE email
+               SET deleted_at = :at
+             WHERE folder_id = :folderId
+               AND uid_validity = :uidValidity
+               AND uid = ANY(CAST(:uids AS bigint[]))
+               AND deleted_at IS NULL
+            """;
+
+    /** UIDs per {@code markDeleted} statement, so a huge list never becomes one enormous array parameter. */
+    static final int MARK_DELETED_CHUNK = 1000;
+
     private final JdbcClient jdbcClient;
 
     public JdbcEmailStore(JdbcClient jdbcClient) {
@@ -197,6 +219,34 @@ public class JdbcEmailStore implements EmailStore {
                 .query(Boolean.class)
                 .list();
         return (int) changed.stream().filter(Boolean.TRUE::equals).count();
+    }
+
+    @Override
+    public List<Long> liveUids(long folderId, long uidValidity) {
+        return jdbcClient.sql(LIVE_UIDS)
+                .param("folderId", folderId)
+                .param("uidValidity", uidValidity)
+                .query(Long.class)
+                .list();
+    }
+
+    /** Not one transaction on purpose: each chunk is idempotent, so a retry completes a partial run. */
+    @Override
+    public int markDeleted(long folderId, long uidValidity, Collection<Long> uids, Instant at) {
+        Objects.requireNonNull(uids, "uids");
+        Objects.requireNonNull(at, "at");
+        List<Long> all = uids.stream().distinct().toList();
+        int marked = 0;
+        for (int from = 0; from < all.size(); from += MARK_DELETED_CHUNK) {
+            List<Long> chunk = all.subList(from, Math.min(from + MARK_DELETED_CHUNK, all.size()));
+            marked += jdbcClient.sql(MARK_DELETED)
+                    .param("folderId", folderId)
+                    .param("uidValidity", uidValidity)
+                    .param("uids", chunk.toArray(Long[]::new))
+                    .param("at", toTimestamp(at))
+                    .update();
+        }
+        return marked;
     }
 
     /** Returns the id of the new row, or empty when the email was already stored. */

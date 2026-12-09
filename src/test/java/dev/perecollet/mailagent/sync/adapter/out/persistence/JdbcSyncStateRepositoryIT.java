@@ -246,6 +246,55 @@ class JdbcSyncStateRepositoryIT {
         assertThat(count("email")).isOne();
     }
 
+    @Test
+    void deleteRunsBeforeRemovesOnlyOlderRunsAndReturnsTheCount() {
+        long folderId = repository.loadOrCreate(ACCOUNT, INBOX).folderId();
+        Instant cutoff = Instant.parse("2026-02-01T00:00:00Z");
+        for (Instant at : List.of(cutoff.minusSeconds(86_400), cutoff.minusSeconds(1), cutoff, cutoff.plusSeconds(1))) {
+            repository.recordRun(SyncRunResult.success(folderId, SyncKind.FLAGS, at, at, 1, 0));
+        }
+
+        int deleted = repository.deleteRunsBefore(cutoff);
+
+        assertThat(deleted).isEqualTo(2);
+        assertThat(runRows()).extracting(SyncRunResult::startedAt).containsExactly(cutoff, cutoff.plusSeconds(1));
+        assertThat(repository.deleteRunsBefore(cutoff)).isZero();
+        assertThat(count("mail_folder")).isOne();
+    }
+
+    @Test
+    void aSuccessfulReconcileRunSetsLastReconciledAtToItsFinishTime() {
+        long folderId = repository.loadOrCreate(ACCOUNT, INBOX).folderId();
+        long other = repository.loadOrCreate(ACCOUNT, SENT).folderId();
+
+        repository.recordRun(SyncRunResult.success(folderId, SyncKind.RECONCILE, STARTED_AT, FINISHED_AT, 5, 1));
+
+        assertThat(lastReconciledAt(folderId).toInstant()).isEqualTo(FINISHED_AT);
+        assertThat(lastReconciledAt(other)).isNull();
+        assertThat(lastSyncedAt(folderId)).isNull();
+    }
+
+    @Test
+    void otherRunsLeaveLastReconciledAtUnchanged() {
+        long folderId = repository.loadOrCreate(ACCOUNT, INBOX).folderId();
+        repository.recordRun(SyncRunResult.success(folderId, SyncKind.RECONCILE, STARTED_AT, FINISHED_AT, 5, 1));
+        Instant later = FINISHED_AT.plusSeconds(3600);
+
+        repository.recordRun(SyncRunResult.success(folderId, SyncKind.INCREMENTAL, later, later, 1, 0));
+        repository.recordRun(SyncRunResult.success(folderId, SyncKind.FLAGS, later, later, 1, 0));
+        repository.recordRun(SyncRunResult.failure(folderId, SyncKind.RECONCILE, later, later, 0, "Empty list"));
+
+        assertThat(lastReconciledAt(folderId).toInstant()).isEqualTo(FINISHED_AT);
+    }
+
+    private OffsetDateTime lastReconciledAt(long folderId) {
+        return jdbc.sql("SELECT last_reconciled_at FROM mail_folder WHERE id = ?")
+                .param(folderId)
+                .query((rs, n) -> new Timestamped(rs.getObject(1, OffsetDateTime.class)))
+                .single()
+                .at();
+    }
+
     private long folderSyncedAt(Instant finishedAt) {
         long folderId = repository.loadOrCreate(ACCOUNT, INBOX).folderId();
         repository.recordRun(

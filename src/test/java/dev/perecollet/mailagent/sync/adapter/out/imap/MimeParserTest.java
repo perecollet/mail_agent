@@ -509,7 +509,7 @@ class MimeParserTest {
     // --- fixtures ---
 
     private static MimeParser parserWithMaxAttachmentSize(long bytes) {
-        return new MimeParser(new PdfTextExtractor(), new SyncSettings(50, Period.ofMonths(6), 100_000, bytes, Duration.ofDays(7)));
+        return new MimeParser(new PdfTextExtractor(), new SyncSettings(50, Period.ofMonths(6), 100_000, bytes, Duration.ofDays(7), Duration.ofDays(30)));
     }
 
     private static StubMessage raw(String headers, String body) throws MessagingException {

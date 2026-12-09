@@ -121,6 +121,15 @@ final class AngusMailboxSession implements MailboxSession {
         });
     }
 
+    /** Same mechanism as {@link #uidsAfter} from the first UID: a UID-only fetch, never envelopes or flags. */
+    @Override
+    public List<Long> allUids(FolderRef folder) {
+        return call("list all UIDs", folder, () -> {
+            IMAPFolder imapFolder = open(folder);
+            return uids(imapFolder, imapFolder.getMessagesByUID(1, UIDFolder.LASTUID));
+        });
+    }
+
     @Override
     public List<FetchedMessage> fetch(FolderRef folder, List<Long> uids) {
         Objects.requireNonNull(uids, "uids");

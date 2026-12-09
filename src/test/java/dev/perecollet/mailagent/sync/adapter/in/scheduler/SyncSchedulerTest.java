@@ -8,12 +8,15 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.classic.spi.ThrowableProxyUtil;
 import ch.qos.logback.core.read.ListAppender;
+import dev.perecollet.mailagent.sync.application.port.in.CleanupSyncRuns;
+import dev.perecollet.mailagent.sync.application.port.in.ReconcileMailbox;
 import dev.perecollet.mailagent.sync.application.port.in.SyncMailbox;
 import dev.perecollet.mailagent.sync.application.port.out.MailServerException;
 import dev.perecollet.mailagent.sync.domain.MailAccount;
@@ -31,8 +34,10 @@ class SyncSchedulerTest {
     private final MailAccount second = account("second");
     private final MailAccount third = account("third");
     private final SyncMailbox syncMailbox = mock(SyncMailbox.class);
+    private final ReconcileMailbox reconcileMailbox = mock(ReconcileMailbox.class);
+    private final CleanupSyncRuns cleanupSyncRuns = mock(CleanupSyncRuns.class);
     private final SyncScheduler scheduler =
-            new SyncScheduler(syncMailbox, new MailAccounts(List.of(first, second, third)));
+            new SyncScheduler(syncMailbox, reconcileMailbox, cleanupSyncRuns, new MailAccounts(List.of(first, second, third)));
 
     @Test
     void synchronizesEveryAccountInConfiguredOrder() {
@@ -82,6 +87,63 @@ class SyncSchedulerTest {
                     .when(syncMailbox).syncAccount(second);
 
             scheduler.syncAll();
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        List<String> logged = appender.list.stream()
+                .map(event -> event.getFormattedMessage() + "\n" + ThrowableProxyUtil.asString(event.getThrowableProxy()))
+                .toList();
+        assertThat(logged).anySatisfy(entry -> assertThat(entry).contains("second"));
+        assertThat(logged).noneSatisfy(entry -> assertThat(entry).contains(PASSWORD));
+    }
+
+    // --- daily reconciliation and cleanup ---
+
+    @Test
+    void reconcilesEveryAccountInOrderThenCleansUp() {
+        scheduler.reconcileAll();
+
+        InOrder order = inOrder(reconcileMailbox, cleanupSyncRuns);
+        order.verify(reconcileMailbox).reconcileAccount(first);
+        order.verify(reconcileMailbox).reconcileAccount(second);
+        order.verify(reconcileMailbox).reconcileAccount(third);
+        order.verify(cleanupSyncRuns).cleanup();
+        verifyNoMoreInteractions(reconcileMailbox, cleanupSyncRuns);
+        verifyNoInteractions(syncMailbox);
+    }
+
+    @Test
+    void anAccountThatFailsToReconcileDoesNotStopTheOthersOrTheCleanup() {
+        doThrow(new MailServerException("Cannot connect")).when(reconcileMailbox).reconcileAccount(first);
+        doThrow(new IllegalStateException("unexpected")).when(reconcileMailbox).reconcileAccount(second);
+
+        assertThatCode(scheduler::reconcileAll).doesNotThrowAnyException();
+
+        verify(reconcileMailbox).reconcileAccount(third);
+        verify(cleanupSyncRuns).cleanup();
+    }
+
+    @Test
+    void aFailingCleanupDoesNotEscape() {
+        doThrow(new IllegalStateException("database down")).when(cleanupSyncRuns).cleanup();
+
+        assertThatCode(scheduler::reconcileAll).doesNotThrowAnyException();
+
+        verify(reconcileMailbox, times(3)).reconcileAccount(any());
+    }
+
+    @Test
+    void whatReconciliationLogsNeverContainsCredentials() {
+        Logger logger = (Logger) LoggerFactory.getLogger(SyncScheduler.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            doThrow(new MailServerException("Cannot connect to the IMAP server of account second"))
+                    .when(reconcileMailbox).reconcileAccount(second);
+
+            scheduler.reconcileAll();
         } finally {
             logger.detachAppender(appender);
         }

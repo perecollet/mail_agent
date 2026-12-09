@@ -61,6 +61,14 @@ public class JdbcSyncStateRepository implements SyncStateRepository {
             UPDATE mail_folder SET last_synced_at = :finishedAt WHERE id = :folderId
             """;
 
+    private static final String MARK_RECONCILED = """
+            UPDATE mail_folder SET last_reconciled_at = :finishedAt WHERE id = :folderId
+            """;
+
+    private static final String DELETE_RUNS_BEFORE = """
+            DELETE FROM sync_run WHERE started_at < :before
+            """;
+
     private final JdbcClient jdbcClient;
 
     public JdbcSyncStateRepository(JdbcClient jdbcClient) {
@@ -133,6 +141,19 @@ public class JdbcSyncStateRepository implements SyncStateRepository {
                     .param("finishedAt", toTimestamp(result.finishedAt()))
                     .update();
         }
+        if (result.succeeded() && result.kind() == SyncKind.RECONCILE) {
+            jdbcClient.sql(MARK_RECONCILED)
+                    .param("folderId", result.folderId())
+                    .param("finishedAt", toTimestamp(result.finishedAt()))
+                    .update();
+        }
+    }
+
+    @Override
+    @Transactional
+    public int deleteRunsBefore(Instant before) {
+        Objects.requireNonNull(before, "before");
+        return jdbcClient.sql(DELETE_RUNS_BEFORE).param("before", toTimestamp(before)).update();
     }
 
     /** PgJDBC binds {@link OffsetDateTime} to {@code timestamptz}; it has no mapping for {@link Instant}. */

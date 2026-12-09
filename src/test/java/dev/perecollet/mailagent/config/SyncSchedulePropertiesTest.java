@@ -6,6 +6,7 @@ import java.time.Duration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.context.properties.bind.validation.BindValidationException;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -35,6 +36,38 @@ class SyncSchedulePropertiesTest {
     void acceptsAZeroInitialDelay() {
         contextRunner.withPropertyValues("mailagent.sync.initial-delay=PT0S").run(context ->
                 assertThat(context.getBean(MailAgentProperties.class).sync().initialDelay()).isZero());
+    }
+
+    @Test
+    void defaultsAreADailyCronAtFourAndThirtyDaysOfRetention() {
+        contextRunner.run(context -> {
+            MailAgentProperties.Sync sync = context.getBean(MailAgentProperties.class).sync();
+
+            assertThat(sync.reconcileCron()).isEqualTo("0 0 4 * * *");
+            assertThat(sync.runRetention()).isEqualTo(Duration.ofDays(30));
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"not a cron", "0 0 4 * *", "0 0 25 * * *", ""})
+    void failsToStartWithAnInvalidReconcileCron(String cron) {
+        contextRunner.withPropertyValues("mailagent.sync.reconcile-cron=" + cron).run(context -> assertThat(context)
+                .hasFailed()
+                .getFailure()
+                .rootCause()
+                .isInstanceOf(BindValidationException.class)
+                .hasMessageContaining("reconcile-cron"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PT0S", "-P1D"})
+    void failsToStartWithANonPositiveRunRetention(String retention) {
+        contextRunner.withPropertyValues("mailagent.sync.run-retention=" + retention).run(context -> assertThat(context)
+                .hasFailed()
+                .getFailure()
+                .rootCause()
+                .isInstanceOf(BindValidationException.class)
+                .hasMessageContaining("run-retention"));
     }
 
     @ParameterizedTest

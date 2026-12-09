@@ -4,6 +4,7 @@ import dev.perecollet.mailagent.sync.domain.EmailRecord;
 import dev.perecollet.mailagent.sync.domain.FlagState;
 import dev.perecollet.mailagent.sync.domain.FolderCursor;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 
 /** Writes normalized emails to the index and keeps their flags up to date. */
@@ -39,4 +40,15 @@ public interface EmailStore {
      * @return the number of emails whose read status changed
      */
     int updateFlags(long folderId, long uidValidity, List<FlagState> flags, Instant syncedAt);
+
+    /** UIDs of the folder's stored emails under {@code uidValidity} that are not marked as deleted (design §5.4). */
+    List<Long> liveUids(long folderId, long uidValidity);
+
+    /**
+     * Sets {@code deleted_at = at} on the given emails of the folder under {@code uidValidity} that are not deleted
+     * yet. Idempotent: already deleted rows keep their date and are never revived; unknown UIDs are ignored.
+     *
+     * @return the number of emails marked
+     */
+    int markDeleted(long folderId, long uidValidity, Collection<Long> uids, Instant at);
 }

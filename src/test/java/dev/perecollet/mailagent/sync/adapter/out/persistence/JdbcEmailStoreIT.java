@@ -408,6 +408,74 @@ class JdbcEmailStoreIT {
                         sentId + ":100:1:false:false");
     }
 
+    @Test
+    void liveUidsListsTheNonDeletedEmailsOfTheFolderUnderTheUidValidity() {
+        store.storeBatch(
+                List.of(
+                        emailAt(inboxId, UID_VALIDITY, 1, false, RECEIVED_AT),
+                        emailAt(inboxId, UID_VALIDITY, 2, false, RECEIVED_AT),
+                        emailAt(inboxId, UID_VALIDITY, 3, false, RECEIVED_AT)),
+                cursor(inboxId, UID_VALIDITY, 3));
+        store.storeBatch(List.of(emailAt(inboxId, 200, 9, false, RECEIVED_AT)), cursor(inboxId, 200, 9));
+        store.storeBatch(
+                List.of(emailAt(sentId, UID_VALIDITY, 7, false, RECEIVED_AT)), cursor(sentId, UID_VALIDITY, 7));
+        jdbc.sql("UPDATE email SET deleted_at = now() WHERE folder_id = ? AND uid_validity = ? AND uid = 2")
+                .params(inboxId, UID_VALIDITY)
+                .update();
+
+        assertThat(store.liveUids(inboxId, UID_VALIDITY)).containsExactlyInAnyOrder(1L, 3L);
+        assertThat(store.liveUids(inboxId, 200)).containsExactly(9L);
+        assertThat(store.liveUids(inboxId, 999)).isEmpty();
+    }
+
+    @Test
+    void markDeletedMarksOnlyTheGivenLiveEmailsOfThatFolderAndUidValidity() {
+        store.storeBatch(
+                List.of(
+                        emailAt(inboxId, UID_VALIDITY, 1, false, RECEIVED_AT),
+                        emailAt(inboxId, UID_VALIDITY, 2, false, RECEIVED_AT),
+                        emailAt(inboxId, UID_VALIDITY, 3, false, RECEIVED_AT)),
+                cursor(inboxId, UID_VALIDITY, 3));
+        store.storeBatch(List.of(emailAt(inboxId, 200, 1, false, RECEIVED_AT)), cursor(inboxId, 200, 1));
+        store.storeBatch(
+                List.of(emailAt(sentId, UID_VALIDITY, 1, false, RECEIVED_AT)), cursor(sentId, UID_VALIDITY, 1));
+        Instant at = Instant.parse("2030-01-01T00:00:00Z");
+
+        int marked = store.markDeleted(inboxId, UID_VALIDITY, List.of(1L, 3L, 99L), at);
+
+        assertThat(marked).isEqualTo(2);
+        assertThat(jdbc.sql("""
+                        SELECT folder_id || ':' || uid_validity || ':' || uid || ':' || coalesce(deleted_at::text, '-')
+                          FROM email ORDER BY folder_id, uid_validity, uid
+                        """)
+                        .query(String.class)
+                        .list())
+                .hasSize(5)
+                .satisfies(rows -> {
+                    assertThat(rows).filteredOn(row -> !row.endsWith(":-")).hasSize(2)
+                            .allSatisfy(row -> assertThat(row).startsWith(inboxId + ":100:").contains("2030-01-01"));
+                });
+        assertThat(store.liveUids(inboxId, UID_VALIDITY)).containsExactly(2L);
+        assertThat(store.liveUids(inboxId, 200)).containsExactly(1L);
+        assertThat(store.liveUids(sentId, UID_VALIDITY)).containsExactly(1L);
+    }
+
+    @Test
+    void markDeletedIsIdempotentAndKeepsTheFirstDeletionTime() {
+        store.storeBatch(
+                List.of(emailAt(inboxId, UID_VALIDITY, 1, false, RECEIVED_AT)), cursor(inboxId, UID_VALIDITY, 1));
+        Instant first = Instant.parse("2030-01-01T00:00:00Z");
+
+        assertThat(store.markDeleted(inboxId, UID_VALIDITY, List.of(1L), first)).isOne();
+        assertThat(store.markDeleted(inboxId, UID_VALIDITY, List.of(1L), first.plusSeconds(3600))).isZero();
+        assertThat(store.markDeleted(inboxId, UID_VALIDITY, List.of(), first)).isZero();
+
+        assertThat(jdbc.sql("SELECT deleted_at FROM email")
+                        .query((rs, n) -> rs.getObject(1, OffsetDateTime.class).toInstant())
+                        .single())
+                .isEqualTo(first);
+    }
+
     private long seedFolder(String name, FolderRole role) {
         return jdbc.sql("INSERT INTO mail_folder (account_id, name, role) VALUES (?, ?, ?) RETURNING id")
                 .params(ACCOUNT, name, role.name())

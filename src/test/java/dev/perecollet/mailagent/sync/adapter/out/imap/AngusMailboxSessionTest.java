@@ -24,6 +24,7 @@ import jakarta.mail.Folder;
 import jakarta.mail.Message;
 import jakarta.mail.MessageRemovedException;
 import jakarta.mail.MessagingException;
+import jakarta.mail.UIDFolder;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -234,6 +235,59 @@ class AngusMailboxSessionTest {
         lenient().doThrow(new MessagingException("NO invented failure")).when(inbox).open(anyInt());
 
         assertThatThrownBy(() -> session.flags(INBOX, List.of(1L))).isInstanceOf(MailServerException.class);
+    }
+
+    @Test
+    void listsEveryUidReadingOnlyUids() throws MessagingException {
+        IMAPMessage first = message(4);
+        IMAPMessage second = message(9);
+        stubAllMessages(first, second);
+
+        assertThat(session.allUids(INBOX)).containsExactlyInAnyOrder(4L, 9L);
+
+        ArgumentCaptor<FetchProfile> profile = ArgumentCaptor.forClass(FetchProfile.class);
+        verify(inbox, atLeastOnce()).fetch(any(), profile.capture());
+        assertThat(profile.getAllValues()).allSatisfy(captured -> {
+            assertThat(captured.contains(UIDFolder.FetchProfileItem.UID)).isTrue();
+            assertThat(captured.contains(FetchProfile.Item.FLAGS)).isFalse();
+            assertThat(captured.contains(FetchProfile.Item.ENVELOPE)).isFalse();
+            assertThat(captured.contains(FetchProfile.Item.CONTENT_INFO)).isFalse();
+            assertThat(captured.contains(IMAPFolder.FetchProfileItem.MESSAGE)).isFalse();
+        });
+        verify(inbox, atLeastOnce()).open(Folder.READ_ONLY);
+        verify(inbox, never()).open(Folder.READ_WRITE);
+        verify(inbox, never()).expunge();
+    }
+
+    @Test
+    void anEmptyFolderHasNoUids() throws MessagingException {
+        stubAllMessages();
+
+        assertThat(session.allUids(INBOX)).isEmpty();
+    }
+
+    @Test
+    void allUidsSkipsMessagesBeingExpunged() throws MessagingException {
+        IMAPMessage kept = message(1);
+        IMAPMessage expunged = message(2);
+        lenient().when(expunged.isExpunged()).thenReturn(true);
+        stubAllMessages(kept, expunged);
+
+        assertThat(session.allUids(INBOX)).containsExactly(1L);
+    }
+
+    @Test
+    void aServerErrorListingUidsBecomesAMailServerException() throws MessagingException {
+        lenient().doThrow(new MessagingException("NO invented failure")).when(inbox).open(anyInt());
+
+        assertThatThrownBy(() -> session.allUids(INBOX)).isInstanceOf(MailServerException.class);
+    }
+
+    /** Whichever way the adapter enumerates the folder, it gets these messages. */
+    private void stubAllMessages(Message... messages) throws MessagingException {
+        lenient().when(inbox.getMessages()).thenReturn(messages);
+        lenient().when(inbox.getMessagesByUID(anyLong(), anyLong())).thenReturn(messages);
+        lenient().when(inbox.getMessageCount()).thenReturn(messages.length);
     }
 
     private static IMAPFolder folder(String fullName, String... attributes) throws MessagingException {

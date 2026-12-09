@@ -38,7 +38,7 @@ class SyncConfigTest {
     @Test
     void buildsSettingsFromTheDefaults() {
         contextRunner.run(context -> assertThat(context.getBean(SyncSettings.class))
-                .isEqualTo(new SyncSettings(50, Period.ofMonths(6), 100_000, 10L * 1024 * 1024, Duration.ofDays(7))));
+                .isEqualTo(new SyncSettings(50, Period.ofMonths(6), 100_000, 10L * 1024 * 1024, Duration.ofDays(7), Duration.ofDays(30))));
     }
 
     @Test
@@ -49,9 +49,10 @@ class SyncConfigTest {
                         "mailagent.sync.initial-window=P1M",
                         "mailagent.sync.max-body-chars=5000",
                         "mailagent.sync.max-attachment-size=2MB",
-                        "mailagent.sync.flags-window=PT12H")
+                        "mailagent.sync.flags-window=PT12H",
+                        "mailagent.sync.run-retention=PT48H")
                 .run(context -> assertThat(context.getBean(SyncSettings.class))
-                        .isEqualTo(new SyncSettings(20, Period.ofMonths(1), 5000, 2L * 1024 * 1024, Duration.ofHours(12))));
+                        .isEqualTo(new SyncSettings(20, Period.ofMonths(1), 5000, 2L * 1024 * 1024, Duration.ofHours(12), Duration.ofHours(48))));
     }
 
     @Test
