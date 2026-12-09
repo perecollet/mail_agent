@@ -1,8 +1,16 @@
 package dev.perecollet.mailagent.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
+import dev.perecollet.mailagent.sync.application.port.in.SyncMailbox;
+import dev.perecollet.mailagent.sync.application.port.out.EmailStore;
+import dev.perecollet.mailagent.sync.application.port.out.MailServerReader;
+import dev.perecollet.mailagent.sync.application.port.out.SyncStateRepository;
+import dev.perecollet.mailagent.sync.application.service.MailboxSyncService;
 import dev.perecollet.mailagent.sync.application.service.SyncSettings;
+import dev.perecollet.mailagent.sync.domain.HtmlTextConverter;
+import dev.perecollet.mailagent.sync.domain.MailAccounts;
 import java.time.Period;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -14,7 +22,11 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 class SyncConfigTest {
 
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
-            .withUserConfiguration(SyncConfig.class, PropertiesConfig.class)
+            .withUserConfiguration(SyncConfig.class, ClockConfig.class, PropertiesConfig.class)
+            .withBean(HtmlTextConverter.class, () -> mock(HtmlTextConverter.class))
+            .withBean(MailServerReader.class, () -> mock(MailServerReader.class))
+            .withBean(EmailStore.class, () -> mock(EmailStore.class))
+            .withBean(SyncStateRepository.class, () -> mock(SyncStateRepository.class))
             .withPropertyValues(
                     "mailagent.accounts[0].id=test",
                     "mailagent.accounts[0].host=imap.example.org",
@@ -38,6 +50,59 @@ class SyncConfigTest {
                         "mailagent.sync.max-attachment-size=2MB")
                 .run(context -> assertThat(context.getBean(SyncSettings.class))
                         .isEqualTo(new SyncSettings(20, Period.ofMonths(1), 5000, 2L * 1024 * 1024)));
+    }
+
+    @Test
+    void mapsConfiguredAccountsKeepingTheirOrderAndAddresses() {
+        contextRunner
+                .withPropertyValues(
+                        "mailagent.accounts[1].id=second",
+                        "mailagent.accounts[1].host=imap.example.com",
+                        "mailagent.accounts[1].ssl=false",
+                        "mailagent.accounts[1].port=143",
+                        "mailagent.accounts[1].username=other",
+                        "mailagent.accounts[1].password=other-secret",
+                        "mailagent.accounts[1].addresses=other@example.org,alias@example.org",
+                        "mailagent.accounts[1].folders=INBOX,Archive")
+                .run(context -> {
+                    MailAccounts accounts = context.getBean(MailAccounts.class);
+
+                    assertThat(accounts.ids()).containsExactly("test", "second");
+                    assertThat(accounts.all().get(0).folders()).containsExactly("INBOX", "\\Sent");
+                    assertThat(accounts.all().get(0).port()).isEqualTo(993);
+                    assertThat(accounts.all().get(0).ssl()).isTrue();
+                    assertThat(accounts.all().get(1)).satisfies(second -> {
+                        assertThat(second.host()).isEqualTo("imap.example.com");
+                        assertThat(second.port()).isEqualTo(143);
+                        assertThat(second.ssl()).isFalse();
+                        assertThat(second.addresses()).containsExactly("other@example.org", "alias@example.org");
+                        assertThat(second.folders()).containsExactly("INBOX", "Archive");
+                    });
+                    assertThat(accounts.ownAddresses().contains("alias@example.org")).isTrue();
+                });
+    }
+
+    @Test
+    void failsToStartWithDuplicateAccountIds() {
+        contextRunner
+                .withPropertyValues(
+                        "mailagent.accounts[1].id=test",
+                        "mailagent.accounts[1].host=imap.example.com",
+                        "mailagent.accounts[1].username=other",
+                        "mailagent.accounts[1].password=other-secret",
+                        "mailagent.accounts[1].addresses=other@example.org")
+                .run(context -> assertThat(context)
+                        .hasFailed()
+                        .getFailure()
+                        .rootCause()
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("Duplicate account id"));
+    }
+
+    @Test
+    void exposesTheSyncUseCase() {
+        contextRunner.run(context -> assertThat(context.getBean(SyncMailbox.class))
+                .isInstanceOf(MailboxSyncService.class));
     }
 
     @ParameterizedTest

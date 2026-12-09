@@ -55,6 +55,16 @@ public record MailAgentProperties(
             @DefaultValue("100000") @Min(1000) int maxBodyChars,
             @DefaultValue("10MB") @NotNull DataSize maxAttachmentSize) {
 
+        @AssertTrue(message = "interval must be positive")
+        public boolean isIntervalPositive() {
+            return interval != null && !interval.isZero() && !interval.isNegative();
+        }
+
+        @AssertTrue(message = "initial-delay must not be negative")
+        public boolean isInitialDelayNotNegative() {
+            return initialDelay != null && !initialDelay.isNegative();
+        }
+
         @AssertTrue(message = "initial-window must be positive")
         public boolean isInitialWindowPositive() {
             return initialWindow != null && !initialWindow.isZero() && !initialWindow.isNegative();

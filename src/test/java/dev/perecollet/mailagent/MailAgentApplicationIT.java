@@ -10,7 +10,8 @@ import org.springframework.context.annotation.Import;
 		"mailagent.accounts[0].host=imap.example.invalid",
 		"mailagent.accounts[0].username=user@example.invalid",
 		"mailagent.accounts[0].password=not-a-secret",
-		"mailagent.accounts[0].addresses=user@example.invalid"
+		"mailagent.accounts[0].addresses=user@example.invalid",
+		"mailagent.sync.enabled=false"
 })
 class MailAgentApplicationIT {
 
