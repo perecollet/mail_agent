@@ -2,6 +2,7 @@ package dev.perecollet.mailagent.sync.application.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -22,6 +23,7 @@ import dev.perecollet.mailagent.sync.application.port.out.MailboxSession;
 import dev.perecollet.mailagent.sync.application.port.out.SyncStateRepository;
 import dev.perecollet.mailagent.sync.domain.EmailRecord;
 import dev.perecollet.mailagent.sync.domain.FetchedMessage;
+import dev.perecollet.mailagent.sync.domain.FlagState;
 import dev.perecollet.mailagent.sync.domain.FolderCursor;
 import dev.perecollet.mailagent.sync.domain.FolderRef;
 import dev.perecollet.mailagent.sync.domain.FolderRole;
@@ -35,6 +37,7 @@ import dev.perecollet.mailagent.sync.domain.SyncRunResult;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.Duration;
 import java.time.Period;
 import java.time.ZoneId;
 import java.util.List;
@@ -83,7 +86,7 @@ class MailboxSyncServiceTest {
     @BeforeEach
     void setUp() {
         var normalizer = new MessageNormalizer(new OwnAddresses(List.of("me@example.org")), PLAIN_HTML, 100_000);
-        var settings = new SyncSettings(50, Period.ofMonths(6), 100_000, 10L * 1024 * 1024);
+        var settings = new SyncSettings(50, Period.ofMonths(6), 100_000, 10L * 1024 * 1024, Duration.ofDays(7));
         service = new MailboxSyncService(mailServer, emailStore, syncState, normalizer, settings, CLOCK);
         when(mailServer.open(ACCOUNT)).thenReturn(session);
     }
@@ -104,9 +107,9 @@ class MailboxSyncServiceTest {
         order.verify(emailStore).storeBatch(anyList(), eq(cursor(INBOX, 7L, 300L, 12L)));
         verify(syncState).save(any());
         assertThat(storedUids()).containsExactly(List.of(10L, 11L, 12L));
-        assertThat(results).singleElement().satisfies(result -> {
+        assertThat(results).extracting(SyncRunResult::kind).containsExactly(SyncKind.INCREMENTAL, SyncKind.FLAGS);
+        assertThat(results.getFirst()).satisfies(result -> {
             assertThat(result.succeeded()).isTrue();
-            assertThat(result.kind()).isEqualTo(SyncKind.INCREMENTAL);
             assertThat(result.folderId()).isEqualTo(7L);
             assertThat(result.messagesFetched()).isEqualTo(3);
         });
@@ -158,7 +161,8 @@ class MailboxSyncServiceTest {
         verify(session, never()).uidsAfter(any(), anyLong());
         verify(session, never()).fetch(any(), anyList());
         verify(syncState).save(cursor(INBOX, 7L, 300L, 0L));
-        assertThat(results).singleElement().satisfies(result -> {
+        assertThat(results).extracting(SyncRunResult::kind).containsExactly(SyncKind.INCREMENTAL, SyncKind.FLAGS);
+        assertThat(results.getFirst()).satisfies(result -> {
             assertThat(result.succeeded()).isTrue();
             assertThat(result.messagesFetched()).isZero();
         });
@@ -275,7 +279,8 @@ class MailboxSyncServiceTest {
         verify(emailStore, never()).storeBatch(anyList(), eq(cursor(INBOX, 7L, 300L, 120L)));
         verify(syncState, never()).save(cursor(INBOX, 7L, 300L, 199L));
         verify(emailStore).storeBatch(anyList(), eq(cursor(SENT, 8L, 500L, 4L)));
-        assertThat(results).hasSize(2);
+        assertThat(results).extracting(SyncRunResult::kind)
+                .containsExactly(SyncKind.INCREMENTAL, SyncKind.INCREMENTAL, SyncKind.FLAGS);
         assertThat(results.get(0)).satisfies(result -> {
             assertThat(result.succeeded()).isFalse();
             assertThat(result.folderId()).isEqualTo(7L);
@@ -297,7 +302,7 @@ class MailboxSyncServiceTest {
 
         List<SyncRunResult> results = service.syncAccount(ACCOUNT);
 
-        assertThat(results).singleElement().satisfies(result -> assertThat(result.folderId()).isEqualTo(8L));
+        assertThat(results).hasSize(2).allSatisfy(result -> assertThat(result.folderId()).isEqualTo(8L));
         verify(session, never()).status(INBOX);
     }
 
@@ -312,8 +317,8 @@ class MailboxSyncServiceTest {
 
         List<SyncRunResult> results = service.syncAccount(ACCOUNT);
 
-        assertThat(results).hasSize(2);
-        verify(syncState, times(2)).recordRun(any());
+        assertThat(results).hasSize(4);
+        verify(syncState, times(4)).recordRun(any());
     }
 
     @Test
@@ -371,7 +376,7 @@ class MailboxSyncServiceTest {
 
         verify(session, never()).uidsSince(any(), any());
         verify(emailStore, never()).storeBatch(anyList(), any());
-        assertThat(results).extracting(SyncRunResult::succeeded).containsExactly(false, true);
+        assertThat(results).extracting(SyncRunResult::succeeded).containsExactly(false, true, true);
     }
 
     @Test
@@ -409,7 +414,7 @@ class MailboxSyncServiceTest {
         when(session.uidsAfter(INBOX, 12L)).thenReturn(List.of());
         doThrow(new MailServerException("logout failed")).when(session).close();
 
-        assertThat(service.syncAccount(ACCOUNT)).hasSize(1);
+        assertThat(service.syncAccount(ACCOUNT)).hasSize(2);
     }
 
     @Test
@@ -419,6 +424,167 @@ class MailboxSyncServiceTest {
         assertThatExceptionOfType(MailServerException.class).isThrownBy(() -> service.syncAccount(ACCOUNT));
 
         verifyNoInteractions(syncState, emailStore);
+    }
+
+    // --- flags refresh (design §5.3) ---
+
+    private static final Instant WINDOW_START = Instant.parse("2026-11-13T10:00:00Z");
+
+    @Test
+    void refreshesTheFlagsOfRecentEmailsAfterASuccessfulIncrementalPass() {
+        folders(INBOX);
+        idleFolder(INBOX, 7L, 300L);
+        when(emailStore.recentUids(7L, 300L, WINDOW_START)).thenReturn(List.of(20L, 21L));
+        List<FlagState> flags = List.of(new FlagState(20, true), new FlagState(21, false));
+        when(session.flags(INBOX, List.of(20L, 21L))).thenReturn(flags);
+        when(emailStore.updateFlags(7L, 300L, flags, CLOCK.instant())).thenReturn(1);
+
+        List<SyncRunResult> results = service.syncAccount(ACCOUNT);
+
+        assertThat(results).extracting(SyncRunResult::kind).containsExactly(SyncKind.INCREMENTAL, SyncKind.FLAGS);
+        assertThat(results.get(1)).satisfies(result -> {
+            assertThat(result.succeeded()).isTrue();
+            assertThat(result.folderId()).isEqualTo(7L);
+            assertThat(result.messagesFetched()).isEqualTo(2);
+            assertThat(result.messagesUpdated()).isEqualTo(1);
+        });
+        var order = inOrder(syncState, emailStore);
+        order.verify(syncState).recordRun(results.get(0));
+        order.verify(emailStore).recentUids(7L, 300L, WINDOW_START);
+        order.verify(emailStore).updateFlags(7L, 300L, flags, CLOCK.instant());
+        order.verify(syncState).recordRun(results.get(1));
+        verify(syncState, never()).save(any());
+    }
+
+    @Test
+    void theFlagsWindowStartsExactlyFlagsWindowBeforeNow() {
+        folders(INBOX);
+        idleFolder(INBOX, 7L, 300L);
+
+        service.syncAccount(ACCOUNT);
+
+        // CLOCK is 2026-11-20T10:00:00Z and the window is 7 days.
+        verify(emailStore).recentUids(7L, 300L, Instant.parse("2026-11-13T10:00:00Z"));
+    }
+
+    @Test
+    void anEmptyWindowRecordsASuccessfulFlagsRunWithoutTouchingTheServer() {
+        folders(INBOX);
+        idleFolder(INBOX, 7L, 300L);
+
+        List<SyncRunResult> results = service.syncAccount(ACCOUNT);
+
+        verify(session, never()).flags(any(), anyList());
+        verify(emailStore, never()).updateFlags(anyLong(), anyLong(), anyList(), any());
+        assertThat(results.get(1)).satisfies(result -> {
+            assertThat(result.kind()).isEqualTo(SyncKind.FLAGS);
+            assertThat(result.succeeded()).isTrue();
+            assertThat(result.messagesFetched()).isZero();
+            assertThat(result.messagesUpdated()).isZero();
+        });
+    }
+
+    @Test
+    void refreshesFlagsInBatchesAndSumsTheCounts() {
+        folders(INBOX);
+        idleFolder(INBOX, 7L, 300L);
+        when(emailStore.recentUids(7L, 300L, WINDOW_START)).thenReturn(uids(1, 120));
+        when(session.flags(any(), anyList())).thenAnswer(invocation -> {
+            List<Long> requested = invocation.getArgument(1);
+            return requested.stream().map(uid -> new FlagState(uid, true)).toList();
+        });
+        when(emailStore.updateFlags(anyLong(), anyLong(), anyList(), any())).thenReturn(10, 20, 5);
+
+        List<SyncRunResult> results = service.syncAccount(ACCOUNT);
+
+        var order = inOrder(session);
+        order.verify(session).flags(INBOX, uids(1, 50));
+        order.verify(session).flags(INBOX, uids(51, 100));
+        order.verify(session).flags(INBOX, uids(101, 120));
+        verify(emailStore, times(3)).updateFlags(eq(7L), eq(300L), anyList(), eq(CLOCK.instant()));
+        assertThat(results.get(1).messagesFetched()).isEqualTo(120);
+        assertThat(results.get(1).messagesUpdated()).isEqualTo(35);
+    }
+
+    @Test
+    void noFlagsPassAfterAFailedIncrementalPass() {
+        folders(INBOX);
+        when(syncState.loadOrCreate(ACCOUNT_ID, INBOX)).thenReturn(cursor(INBOX, 7L, 300L, 12L));
+        when(session.status(INBOX)).thenThrow(new MailServerException("Connection reset"));
+
+        List<SyncRunResult> results = service.syncAccount(ACCOUNT);
+
+        assertThat(results).singleElement().satisfies(result -> {
+            assertThat(result.kind()).isEqualTo(SyncKind.INCREMENTAL);
+            assertThat(result.succeeded()).isFalse();
+        });
+        verify(emailStore, never()).recentUids(anyLong(), anyLong(), any());
+        verify(session, never()).flags(any(), anyList());
+    }
+
+    @Test
+    void aFlagsFailureIsRecordedAsAFailedFlagsRunAndDoesNotStopTheNextFolder() {
+        folders(INBOX, SENT);
+        idleFolder(INBOX, 7L, 300L);
+        idleFolder(SENT, 8L, 500L);
+        when(emailStore.recentUids(7L, 300L, WINDOW_START)).thenReturn(List.of(20L));
+        when(session.flags(INBOX, List.of(20L))).thenThrow(new MailServerException("Connection reset"));
+        when(emailStore.recentUids(8L, 500L, WINDOW_START)).thenReturn(List.of(5L));
+        List<FlagState> sentFlags = List.of(new FlagState(5, true));
+        when(session.flags(SENT, List.of(5L))).thenReturn(sentFlags);
+        when(emailStore.updateFlags(8L, 500L, sentFlags, CLOCK.instant())).thenReturn(1);
+
+        List<SyncRunResult> results = service.syncAccount(ACCOUNT);
+
+        assertThat(results)
+                .extracting(SyncRunResult::folderId, SyncRunResult::kind, SyncRunResult::succeeded)
+                .containsExactly(
+                        tuple(7L, SyncKind.INCREMENTAL, true),
+                        tuple(7L, SyncKind.FLAGS, false),
+                        tuple(8L, SyncKind.INCREMENTAL, true),
+                        tuple(8L, SyncKind.FLAGS, true));
+        assertThat(results.get(1).errorMessage()).isEqualTo("MailServerException: Connection reset");
+        verify(emailStore, never()).updateFlags(eq(7L), anyLong(), anyList(), any());
+        verify(syncState, times(4)).recordRun(any());
+    }
+
+    @Test
+    void aDatabaseFailureWhileUpdatingFlagsFailsOnlyTheFlagsRun() {
+        folders(INBOX);
+        idleFolder(INBOX, 7L, 300L);
+        when(emailStore.recentUids(7L, 300L, WINDOW_START)).thenReturn(List.of(20L));
+        when(session.flags(INBOX, List.of(20L))).thenReturn(List.of(new FlagState(20, true)));
+        when(emailStore.updateFlags(anyLong(), anyLong(), anyList(), any()))
+                .thenThrow(new IllegalStateException("database down"));
+
+        List<SyncRunResult> results = service.syncAccount(ACCOUNT);
+
+        assertThat(results).extracting(SyncRunResult::succeeded).containsExactly(true, false);
+        assertThat(results.get(1).kind()).isEqualTo(SyncKind.FLAGS);
+    }
+
+    @Test
+    void theFlagsPassUsesTheUidValidityAfterAReset() {
+        folders(INBOX);
+        when(syncState.loadOrCreate(ACCOUNT_ID, INBOX)).thenReturn(cursor(INBOX, 7L, 300L, 40L));
+        when(session.status(INBOX)).thenReturn(new MailboxStatus(301L, 3L, 2));
+        when(session.uidsSince(INBOX, SIX_MONTHS_AGO)).thenReturn(List.of(1L, 2L));
+        serveFetchedMessages();
+        when(emailStore.recentUids(7L, 301L, WINDOW_START)).thenReturn(List.of(1L, 2L));
+        List<FlagState> flags = List.of(new FlagState(1, false), new FlagState(2, true));
+        when(session.flags(INBOX, List.of(1L, 2L))).thenReturn(flags);
+
+        service.syncAccount(ACCOUNT);
+
+        verify(emailStore, never()).recentUids(eq(7L), eq(300L), any());
+        verify(emailStore).updateFlags(7L, 301L, flags, CLOCK.instant());
+    }
+
+    /** A folder with nothing new on the server: the incremental pass succeeds without fetching. */
+    private void idleFolder(FolderRef folder, long folderId, long uidValidity) {
+        when(syncState.loadOrCreate(ACCOUNT_ID, folder)).thenReturn(cursor(folder, folderId, uidValidity, 12L));
+        when(session.status(folder)).thenReturn(new MailboxStatus(uidValidity, null, 3));
+        when(session.uidsAfter(folder, 12L)).thenReturn(List.of());
     }
 
     private void folders(FolderRef... folders) {

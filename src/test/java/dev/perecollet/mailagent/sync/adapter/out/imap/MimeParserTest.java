@@ -39,6 +39,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.Duration;
 import java.time.Period;
 import java.util.Date;
 import java.util.Properties;
@@ -508,7 +509,7 @@ class MimeParserTest {
     // --- fixtures ---
 
     private static MimeParser parserWithMaxAttachmentSize(long bytes) {
-        return new MimeParser(new PdfTextExtractor(), new SyncSettings(50, Period.ofMonths(6), 100_000, bytes));
+        return new MimeParser(new PdfTextExtractor(), new SyncSettings(50, Period.ofMonths(6), 100_000, bytes, Duration.ofDays(7)));
     }
 
     private static StubMessage raw(String headers, String body) throws MessagingException {

@@ -13,6 +13,7 @@ import dev.perecollet.mailagent.sync.application.service.SyncSettings;
 import dev.perecollet.mailagent.sync.domain.ExtractionStatus;
 import dev.perecollet.mailagent.sync.domain.FetchedAttachment;
 import dev.perecollet.mailagent.sync.domain.FetchedMessage;
+import dev.perecollet.mailagent.sync.domain.FlagState;
 import dev.perecollet.mailagent.sync.domain.FolderRef;
 import dev.perecollet.mailagent.sync.domain.FolderRole;
 import dev.perecollet.mailagent.sync.domain.MailAccount;
@@ -58,7 +59,7 @@ class AngusMailServerReaderIT {
     private static final FolderRef INBOX = new FolderRef("INBOX", FolderRole.INBOX);
 
     private final AngusMailServerReader reader = new AngusMailServerReader(
-            new MimeParser(new PdfTextExtractor(), new SyncSettings(50, Period.ofMonths(6), 100_000, 10_000_000)),
+            new MimeParser(new PdfTextExtractor(), new SyncSettings(50, Period.ofMonths(6), 100_000, 10_000_000, Duration.ofDays(7))),
             new ImapSettings(Duration.ofSeconds(10)));
 
     /** UIDs of the seeded plain text, HTML and PDF messages, as seen by an independent connection. */
@@ -171,6 +172,53 @@ class AngusMailServerReaderIT {
                 assertThat(attachment.extractedText()).contains("Invented invoice total");
             });
             assertThat(messages.get(0).attachments()).extracting(FetchedAttachment::partPath).isEmpty();
+        }
+    }
+
+    @Test
+    void flagsReflectWhatAnotherClientSetAndLeaveTheServerUnchanged() throws Exception {
+        onServer(store -> {
+            Folder inbox = store.getFolder("INBOX");
+            inbox.open(Folder.READ_WRITE);
+            inbox.getMessage(2).setFlag(Flags.Flag.SEEN, true);
+            inbox.close(false);
+        });
+        Map<String, List<ServerMessage>> before = snapshot();
+        assertThat(inbox(before).get(1).flags()).contains("SEEN");
+
+        // A new session: Angus caches the flags it has already read within a session.
+        try (MailboxSession session = reader.open(account(PASSWORD))) {
+            assertThat(session.flags(INBOX, List.of(uids.get(0), uids.get(1), uids.get(2), uids.getLast() + 100)))
+                    .containsExactlyInAnyOrder(
+                            new FlagState(uids.get(0), false),
+                            new FlagState(uids.get(1), true),
+                            new FlagState(uids.get(2), false));
+            assertThat(session.flags(INBOX, List.of())).isEmpty();
+        }
+
+        assertThat(snapshot()).isEqualTo(before);
+    }
+
+    @Test
+    void aNewSessionSeesAFlagThatChangedBackToUnseen() throws Exception {
+        onServer(store -> {
+            Folder inbox = store.getFolder("INBOX");
+            inbox.open(Folder.READ_WRITE);
+            inbox.getMessage(1).setFlag(Flags.Flag.SEEN, true);
+            inbox.close(false);
+        });
+        try (MailboxSession session = reader.open(account(PASSWORD))) {
+            assertThat(session.flags(INBOX, List.of(uids.get(0)))).containsExactly(new FlagState(uids.get(0), true));
+        }
+        onServer(store -> {
+            Folder inbox = store.getFolder("INBOX");
+            inbox.open(Folder.READ_WRITE);
+            inbox.getMessage(1).setFlag(Flags.Flag.SEEN, false);
+            inbox.close(false);
+        });
+
+        try (MailboxSession session = reader.open(account(PASSWORD))) {
+            assertThat(session.flags(INBOX, List.of(uids.get(0)))).containsExactly(new FlagState(uids.get(0), false));
         }
     }
 

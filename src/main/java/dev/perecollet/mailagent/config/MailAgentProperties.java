@@ -60,6 +60,11 @@ public record MailAgentProperties(
             return interval != null && !interval.isZero() && !interval.isNegative();
         }
 
+        @AssertTrue(message = "flags-window must be positive")
+        public boolean isFlagsWindowPositive() {
+            return flagsWindow != null && !flagsWindow.isZero() && !flagsWindow.isNegative();
+        }
+
         @AssertTrue(message = "initial-delay must not be negative")
         public boolean isInitialDelayNotNegative() {
             return initialDelay != null && !initialDelay.isNegative();

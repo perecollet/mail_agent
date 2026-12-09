@@ -41,7 +41,9 @@ class SyncSchedulePropertiesTest {
     @CsvSource({
         "mailagent.sync.interval=PT0S, interval",
         "mailagent.sync.interval=-PT1M, interval",
-        "mailagent.sync.initial-delay=-PT1S, initial-delay"
+        "mailagent.sync.initial-delay=-PT1S, initial-delay",
+        "mailagent.sync.flags-window=PT0S, flags-window",
+        "mailagent.sync.flags-window=-P1D, flags-window"
     })
     void failsToStartWithAnInvalidSchedule(String property, String name) {
         contextRunner.withPropertyValues(property).run(context -> assertThat(context)

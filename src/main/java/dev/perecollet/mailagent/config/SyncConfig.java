@@ -75,6 +75,7 @@ public class SyncConfig {
                 sync.batchSize(),
                 sync.initialWindow(),
                 sync.maxBodyChars(),
-                sync.maxAttachmentSize().toBytes());
+                sync.maxAttachmentSize().toBytes(),
+                sync.flagsWindow());
     }
 }

@@ -1,5 +1,6 @@
 package dev.perecollet.mailagent.sync.application.service;
 
+import java.time.Duration;
 import java.time.Period;
 import java.util.Objects;
 
@@ -10,8 +11,10 @@ import java.util.Objects;
  * @param initialWindow          how far back the first sync of a folder goes
  * @param maxBodyChars           bodies and attachment text are truncated to this length
  * @param maxAttachmentSizeBytes larger attachments are not downloaded for text extraction
+ * @param flagsWindow            read status is refreshed for emails received within this window
  */
-public record SyncSettings(int batchSize, Period initialWindow, int maxBodyChars, long maxAttachmentSizeBytes) {
+public record SyncSettings(
+        int batchSize, Period initialWindow, int maxBodyChars, long maxAttachmentSizeBytes, Duration flagsWindow) {
 
     public SyncSettings {
         if (batchSize < 1) {
@@ -26,6 +29,10 @@ public record SyncSettings(int batchSize, Period initialWindow, int maxBodyChars
         }
         if (maxAttachmentSizeBytes < 1) {
             throw new IllegalArgumentException("maxAttachmentSizeBytes must be positive: " + maxAttachmentSizeBytes);
+        }
+        Objects.requireNonNull(flagsWindow, "flagsWindow");
+        if (flagsWindow.isZero() || flagsWindow.isNegative()) {
+            throw new IllegalArgumentException("flagsWindow must be positive: " + flagsWindow);
         }
     }
 }
