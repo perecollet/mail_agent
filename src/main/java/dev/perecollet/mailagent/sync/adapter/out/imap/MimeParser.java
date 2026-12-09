@@ -34,6 +34,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import org.eclipse.angus.mail.gimap.GmailMessage;
 import org.eclipse.angus.mail.iap.ConnectionException;
 import org.eclipse.angus.mail.imap.IMAPMessage;
@@ -66,6 +67,9 @@ public class MimeParser {
 
     /** Allowance over the encoded-size bound when judging whether to download an attachment. */
     private static final long ENCODED_SIZE_SLACK = 64 * 1024;
+
+    /** Reads whose failure loses content: logged as warnings. */
+    private static final Set<String> CONTENT_READS = Set.of("body", "attachment", "multipart");
 
     private static final String DEFAULT_TEXT_TYPE = "text/plain";
     private static final String UNKNOWN_TYPE = "application/octet-stream";
@@ -196,8 +200,13 @@ public class MimeParser {
                 if (isServerFailure(e)) {
                     throw new MailServerException("Failed to read message uid %d from the server".formatted(uid), e);
                 }
-                // The exception message may contain addresses or names: log only its type.
-                log.debug("Message uid {}: unreadable {} ({}), degraded", uid, what, e.getClass().getSimpleName());
+                // The exception message may contain addresses or names: log only its type. A lost body or
+                // attachment (e.g. a server NO/BAD on the fetch) is worth a warning; malformed headers are not.
+                if (CONTENT_READS.contains(what)) {
+                    log.warn("Message uid {}: unreadable {} ({}), degraded", uid, what, e.getClass().getSimpleName());
+                } else {
+                    log.debug("Message uid {}: unreadable {} ({}), degraded", uid, what, e.getClass().getSimpleName());
+                }
                 return fallback;
             }
         }
