@@ -47,5 +47,7 @@ class AngusMailServerReaderTest {
                 .containsEntry(prefix + "writetimeout", "7000");
         assertThat(properties.getProperty(prefix + "ssl.checkserveridentity"))
                 .isEqualTo(protocol.equals("imap") ? null : "true");
+        // mail.debug and mail.debug.auth* would print the IMAP dialogue, credentials included
+        assertThat(properties.stringPropertyNames()).noneMatch(name -> name.contains("debug"));
     }
 }

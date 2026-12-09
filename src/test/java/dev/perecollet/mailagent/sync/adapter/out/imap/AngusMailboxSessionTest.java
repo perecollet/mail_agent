@@ -124,6 +124,18 @@ class AngusMailboxSessionTest {
     }
 
     @Test
+    void closesFoldersWithoutExpunging() throws MessagingException {
+        lenient().when(inbox.getMessagesByUID(any(long[].class))).thenReturn(new Message[0]);
+        lenient().when(inbox.isOpen()).thenReturn(true);
+        session.fetch(INBOX, List.of(1L));
+
+        session.close();
+
+        verify(inbox).close(false);
+        verify(inbox, never()).close(true);
+    }
+
+    @Test
     void prefetchesWithoutDownloadingWholeMessages() throws MessagingException {
         IMAPMessage message = message(1);
         lenient().when(inbox.getMessagesByUID(any(long[].class))).thenReturn(new Message[] {message});

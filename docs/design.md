@@ -47,6 +47,8 @@ Versions are pinned in `pom.xml`. Dependencies are added in the phase that first
 
 One Maven module and one deployable. Four bounded contexts with a lightweight hexagonal architecture:
 `domain` (framework-free), `application` (use cases and ports) and `adapter` (inbound and outbound).
+Contexts use each other only through `application.port.in` and the `domain` types those ports expose;
+`telegram.application.port.out` is the one out port that another context's adapter implements (§3.1).
 
 ```
 dev.perecollet.mailagent
@@ -109,7 +111,7 @@ dev.perecollet.mailagent
 │       └── persistence/  JPA entities + Spring Data repositories implementing the out ports
 │
 └── telegram/                          user interface
-    ├── application/port/out/  AttachmentDownloader   (implemented by sync.adapter.out.imap)
+    ├── application/port/out/  AttachmentDownloader   (implemented by sync.adapter.out.imap: the only out port used across contexts)
     └── adapter/in/
         ├── MailAgentBot               long polling, chat ID allowlist
         ├── CommandHandler             /reset, /coste, /estado, /help
@@ -121,15 +123,43 @@ Packages are created when their first class is written; the tree above is the ta
 
 ### 3.1 Dependency rules (enforced with ArchUnit)
 
-- `..domain..` does not depend on Spring, Jakarta Mail, JDBC, JPA, the Anthropic SDK or TelegramBots.
-- `..application..` does not depend on `..adapter..`.
+`src/test/java/.../architecture/ArchitectureTest.java` checks these rules on every `./mvnw test`
+(production classes only). Rules on contexts that do not exist yet pass until their first class is written.
+
+- `..domain..` does not depend on Spring, Jakarta Mail/Angus, JDBC (`java.sql`, `javax.sql`,
+  `org.springframework.jdbc`), JPA, the Anthropic SDK, TelegramBots, Jsoup or PDFBox. HTML and PDF parsing reach
+  the domain only through domain interfaces (`HtmlTextConverter`) implemented in adapters.
+- `..application..` does not depend on `..adapter..`, nor on any of the technologies above: services are
+  plain classes wired in `config`.
 - Only `sync.adapter.out.imap` imports `jakarta.mail..` and `org.eclipse.angus..`.
 - Only `agent.adapter.out.anthropic` imports `com.anthropic..`.
 - Only `telegram.adapter..` imports `org.telegram..`.
 - JPA (`jakarta.persistence..`) is only used in `agent.adapter.out.persistence`.
-- Contexts talk to each other only through `application.port.in` (and `telegram` through its out port).
-- No class anywhere calls Jakarta Mail methods that change server state (`Transport`, `setFlag(s)`,
-  `copyMessages`, `moveMessages`, `appendMessages`, `expunge`, `Folder.open(READ_WRITE)`).
+- JDBC (`java.sql..`, `javax.sql..`, `org.springframework.jdbc..`) is only used in `..adapter.out.persistence..`.
+- Contexts (`mail`, `sync`, `agent`, `telegram`) use each other only through `<ctx>.application.port.in` and the
+  `<ctx>.domain` types those ports expose; `telegram.application.port.out` may also be implemented by other
+  contexts' adapters. `config` is wiring and is exempt.
+- No class calls Jakarta Mail API that sends mail or changes server state: any use of `Transport`
+  (or `Session.getTransport`); `Message.setFlag(s)`; `Folder.setFlags`, `copyMessages`, `moveMessages`,
+  `appendMessages`, `expunge`, `delete`, `renameTo`, `create`, `setSubscribed`; `IMAPFolder.copyUIDMessages`,
+  `moveUIDMessages`, `addMessages`, `appendUIDMessages` and the quota/ACL setters.
+- `Folder.open(READ_WRITE)` and `Folder.close(true)` (expunge on close) cannot be seen statically (the mode is an
+  inlined `int`, the flag an argument), so `Folder.open`/`close` may only be called from `AngusMailboxSession`,
+  whose unit tests pin `open(READ_ONLY)` and `close(false)`.
+- `mail.debug` (prints the IMAP dialogue, credentials included): inside `sync.adapter.out.imap` only
+  `AngusMailServerReader` may write `Properties`, and no class there calls `Session.setDebug(Out)` or
+  `System.setProperty`; its unit test pins that no property containing `debug` is set.
+- The method-call checks above are best-effort: they match calls whose declared owner is `Folder`, `Message`,
+  `Properties` (or a subtype), so a call through a supertype variable (`Map`/`Hashtable.put`, `Object`) is not
+  caught. The unit tests of `AngusMailboxSession` and `AngusMailServerReader` and the GreenMail ITs are the
+  backstop.
+
+**Adding a context or technology.** Add the context name to `ArchitectureTest.CONTEXTS` (the cross-context rule
+is generated for every entry). A new library confined to one adapter gets its own
+"only `<ctx>.adapter.out.<tech>` imports it" rule, and its package is added to the forbidden list of the domain and
+application rules. A deliberate exception to a rule is documented here first, then narrowed in the rule (never
+by deleting it). The rules are package-visible static fields; `ArchitectureRulesSelfTest` checks them against
+fixtures that violate them, so a new rule gets a violating fixture there too.
 
 ## 4. Design decisions
 
