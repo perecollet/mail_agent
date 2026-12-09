@@ -3,11 +3,14 @@ package dev.perecollet.mailagent.sync.adapter.out.persistence;
 import dev.perecollet.mailagent.sync.application.port.out.EmailStore;
 import dev.perecollet.mailagent.sync.domain.EmailRecord;
 import dev.perecollet.mailagent.sync.domain.FetchedAttachment;
+import dev.perecollet.mailagent.sync.domain.FlagState;
 import dev.perecollet.mailagent.sync.domain.FolderCursor;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -78,6 +81,35 @@ public class JdbcEmailStore implements EmailStore {
              WHERE id = :folderId
             """;
 
+    private static final String RECENT_UIDS = """
+            SELECT uid
+              FROM email
+             WHERE folder_id = :folderId
+               AND uid_validity = :uidValidity
+               AND deleted_at IS NULL
+               AND received_at >= :since
+             ORDER BY uid
+            """;
+
+    /**
+     * One bulk update from the arrays of UIDs and flags. Joining {@code email} again as {@code prev} exposes the
+     * values before the update (Postgres 17 has no {@code OLD} in {@code RETURNING}), so the statement reports
+     * which rows actually changed their read status.
+     */
+    private static final String UPDATE_FLAGS = """
+            UPDATE email e
+               SET is_seen = f.seen,
+                   flags_synced_at = :syncedAt
+              FROM unnest(CAST(:uids AS bigint[]), CAST(:seen AS boolean[])) AS f(uid, seen)
+              JOIN email prev
+                ON prev.folder_id = :folderId
+               AND prev.uid_validity = :uidValidity
+               AND prev.uid = f.uid
+             WHERE e.id = prev.id
+               AND e.deleted_at IS NULL
+            RETURNING prev.is_seen <> f.seen
+            """;
+
     private final JdbcClient jdbcClient;
 
     public JdbcEmailStore(JdbcClient jdbcClient) {
@@ -132,6 +164,39 @@ public class JdbcEmailStore implements EmailStore {
                 .update();
         requireFolderRow(updated, resetCursor.folderId());
         return marked;
+    }
+
+    @Override
+    public List<Long> recentUids(long folderId, long uidValidity, Instant since) {
+        Objects.requireNonNull(since, "since");
+        return jdbcClient.sql(RECENT_UIDS)
+                .param("folderId", folderId)
+                .param("uidValidity", uidValidity)
+                .param("since", toTimestamp(since))
+                .query(Long.class)
+                .list();
+    }
+
+    @Override
+    @Transactional
+    public int updateFlags(long folderId, long uidValidity, List<FlagState> flags, Instant syncedAt) {
+        Objects.requireNonNull(flags, "flags");
+        Objects.requireNonNull(syncedAt, "syncedAt");
+        // One entry per UID (the last wins), so no row is matched twice by the join.
+        Map<Long, Boolean> seenByUid = new LinkedHashMap<>();
+        flags.forEach(flag -> seenByUid.put(flag.uid(), flag.seen()));
+        if (seenByUid.isEmpty()) {
+            return 0;
+        }
+        List<Boolean> changed = jdbcClient.sql(UPDATE_FLAGS)
+                .param("folderId", folderId)
+                .param("uidValidity", uidValidity)
+                .param("uids", seenByUid.keySet().toArray(Long[]::new))
+                .param("seen", seenByUid.values().toArray(Boolean[]::new))
+                .param("syncedAt", toTimestamp(syncedAt))
+                .query(Boolean.class)
+                .list();
+        return (int) changed.stream().filter(Boolean.TRUE::equals).count();
     }
 
     /** Returns the id of the new row, or empty when the email was already stored. */

@@ -208,7 +208,8 @@ for each folder:
     for each batch of 50:
         fetch → normalize → store batch + advanced cursor (one transaction)
     if the server reported UIDNEXT     → cursor.advancedTo(uidNext − 1)
-    persist cursor; record sync_run
+    persist cursor; record sync_run (INCREMENTAL)
+    if the incremental pass succeeded  → refresh flags (§5.3); record sync_run (FLAGS)
 ```
 
 Rules:
@@ -247,8 +248,23 @@ Rules:
 
 ### 5.3 Flags
 
-Read status is refreshed for emails received within `flags-window` (7 days): `UID FETCH … FLAGS` (with
-`CHANGEDSINCE` where CONDSTORE is supported). Read status may lag up to one cycle (~15 minutes); this is accepted.
+Read status is refreshed for emails received within `flags-window` (7 days). Read status may lag up to one cycle
+(~15 minutes); this is accepted.
+
+```
+only after a successful incremental pass of the folder, with its cursor after any UIDVALIDITY reset:
+    uids = stored, non-deleted emails of the folder under the current UIDVALIDITY, received since now − flags-window
+    for each batch of 50:
+        UID FETCH … (UID FLAGS) on the READ_ONLY folder   (expunged UIDs are simply absent)
+        one bulk UPDATE: flags_synced_at on every matched row, is_seen only where it changed
+    record sync_run (FLAGS): messages_fetched = flags read, messages_updated = read statuses changed
+```
+
+- Read-only like the incremental pass: flags are only read, never set.
+- A `FLAGS` run never moves the cursor and never writes `last_synced_at`; a failure is recorded as a failed
+  `FLAGS` run and affects neither the incremental result nor other folders.
+- CONDSTORE (`CHANGEDSINCE`, `mail_folder.highest_modseq`) is not used yet: every recent email's flags are read
+  each cycle, which is cheap for a 7-day window.
 
 ### 5.4 Reconciliation
 

@@ -9,6 +9,7 @@ import dev.perecollet.mailagent.sync.domain.Direction;
 import dev.perecollet.mailagent.sync.domain.EmailRecord;
 import dev.perecollet.mailagent.sync.domain.ExtractionStatus;
 import dev.perecollet.mailagent.sync.domain.FetchedAttachment;
+import dev.perecollet.mailagent.sync.domain.FlagState;
 import dev.perecollet.mailagent.sync.domain.FolderCursor;
 import dev.perecollet.mailagent.sync.domain.FolderRef;
 import dev.perecollet.mailagent.sync.domain.FolderRole;
@@ -303,6 +304,110 @@ class JdbcEmailStoreIT {
                 .isInstanceOf(IllegalStateException.class);
     }
 
+    @Test
+    void recentUidsReturnsLiveEmailsReceivedAtOrAfterTheWindowStart() {
+        Instant since = Instant.parse("2026-03-10T00:00:00Z");
+        store.storeBatch(
+                List.of(
+                        emailAt(inboxId, UID_VALIDITY, 1, false, since.minusSeconds(1)),
+                        emailAt(inboxId, UID_VALIDITY, 2, false, since),
+                        emailAt(inboxId, UID_VALIDITY, 3, false, since.plusSeconds(86_400)),
+                        emailAt(inboxId, UID_VALIDITY, 4, false, since.plusSeconds(60))),
+                cursor(inboxId, UID_VALIDITY, 4));
+        store.storeBatch(List.of(emailAt(inboxId, 200, 1, false, since.plusSeconds(60))), cursor(inboxId, 200, 1));
+        store.storeBatch(
+                List.of(emailAt(sentId, UID_VALIDITY, 1, false, since.plusSeconds(60))), cursor(sentId, UID_VALIDITY, 1));
+        jdbc.sql("UPDATE email SET deleted_at = now() WHERE folder_id = ? AND uid_validity = ? AND uid = 4")
+                .params(inboxId, UID_VALIDITY)
+                .update();
+
+        assertThat(store.recentUids(inboxId, UID_VALIDITY, since)).containsExactlyInAnyOrder(2L, 3L);
+        assertThat(store.recentUids(inboxId, UID_VALIDITY, since.plusSeconds(86_401))).isEmpty();
+        assertThat(store.recentUids(inboxId, 999, since)).isEmpty();
+    }
+
+    @Test
+    void updateFlagsChangesTheSeenFlagInBothDirectionsAndCountsOnlyChanges() {
+        store.storeBatch(
+                List.of(
+                        emailAt(inboxId, UID_VALIDITY, 1, true, RECEIVED_AT),
+                        emailAt(inboxId, UID_VALIDITY, 2, false, RECEIVED_AT),
+                        emailAt(inboxId, UID_VALIDITY, 3, false, RECEIVED_AT)),
+                cursor(inboxId, UID_VALIDITY, 3));
+        Instant syncedAt = Instant.parse("2030-01-01T00:00:00Z");
+
+        int changed = store.updateFlags(
+                inboxId,
+                UID_VALIDITY,
+                List.of(new FlagState(1, false), new FlagState(2, true), new FlagState(3, false), new FlagState(99, true)),
+                syncedAt);
+
+        assertThat(changed).isEqualTo(2);
+        assertThat(jdbc.sql("SELECT uid || ':' || is_seen FROM email ORDER BY uid").query(String.class).list())
+                .containsExactly("1:false", "2:true", "3:false");
+        assertThat(jdbc.sql("SELECT flags_synced_at FROM email ORDER BY uid")
+                        .query((rs, n) -> rs.getObject(1, OffsetDateTime.class).toInstant())
+                        .list())
+                .containsOnly(syncedAt);
+        assertThat(store.updateFlags(inboxId, UID_VALIDITY, List.of(new FlagState(2, true)), syncedAt)).isZero();
+        assertThat(store.updateFlags(inboxId, UID_VALIDITY, List.of(), syncedAt)).isZero();
+    }
+
+    @Test
+    void updateFlagsWithADuplicatedUidKeepsTheLastValueAndCountsTheRowOnce() {
+        store.storeBatch(
+                List.of(
+                        emailAt(inboxId, UID_VALIDITY, 1, false, RECEIVED_AT),
+                        emailAt(inboxId, UID_VALIDITY, 2, false, RECEIVED_AT)),
+                cursor(inboxId, UID_VALIDITY, 2));
+        Instant syncedAt = Instant.parse("2030-01-01T00:00:00Z");
+
+        int changed = store.updateFlags(
+                inboxId,
+                UID_VALIDITY,
+                List.of(new FlagState(1, true), new FlagState(1, false), new FlagState(1, true),
+                        new FlagState(2, true), new FlagState(2, false)),
+                syncedAt);
+
+        assertThat(changed).isOne();
+        assertThat(jdbc.sql("SELECT uid || ':' || is_seen FROM email ORDER BY uid").query(String.class).list())
+                .containsExactly("1:true", "2:false");
+    }
+
+    @Test
+    void updateFlagsLeavesDeletedEmailsAndOtherUidValiditiesUntouched() {
+        store.storeBatch(
+                List.of(
+                        emailAt(inboxId, UID_VALIDITY, 1, false, RECEIVED_AT),
+                        emailAt(inboxId, UID_VALIDITY, 2, false, RECEIVED_AT)),
+                cursor(inboxId, UID_VALIDITY, 2));
+        store.storeBatch(List.of(emailAt(inboxId, 200, 1, false, RECEIVED_AT)), cursor(inboxId, 200, 1));
+        store.storeBatch(
+                List.of(emailAt(sentId, UID_VALIDITY, 1, false, RECEIVED_AT)), cursor(sentId, UID_VALIDITY, 1));
+        jdbc.sql("UPDATE email SET deleted_at = now() WHERE folder_id = ? AND uid_validity = ? AND uid = 2")
+                .params(inboxId, UID_VALIDITY)
+                .update();
+        Instant syncedAt = Instant.parse("2030-01-01T00:00:00Z");
+
+        int changed = store.updateFlags(
+                inboxId, UID_VALIDITY, List.of(new FlagState(1, true), new FlagState(2, true)), syncedAt);
+
+        assertThat(changed).isOne();
+        assertThat(jdbc.sql("""
+                        SELECT folder_id || ':' || uid_validity || ':' || uid || ':' || is_seen || ':'
+                               || (flags_synced_at = ?::timestamptz)
+                          FROM email ORDER BY folder_id, uid_validity, uid
+                        """)
+                        .param(syncedAt.toString())
+                        .query(String.class)
+                        .list())
+                .containsExactlyInAnyOrder(
+                        inboxId + ":100:1:true:true",
+                        inboxId + ":100:2:false:false",
+                        inboxId + ":200:1:false:false",
+                        sentId + ":100:1:false:false");
+    }
+
     private long seedFolder(String name, FolderRole role) {
         return jdbc.sql("INSERT INTO mail_folder (account_id, name, role) VALUES (?, ?, ?) RETURNING id")
                 .params(ACCOUNT, name, role.name())
@@ -333,6 +438,15 @@ class JdbcEmailStoreIT {
                 accountId, folderId, UID_VALIDITY, uid, null, null, List.of(), Direction.INBOUND, null, null,
                 List.of(), List.of(), null, null, null, RECEIVED_AT, false, false, false, null, null, false, null,
                 List.of());
+    }
+
+    private static EmailRecord emailAt(long folderId, long uidValidity, long uid, boolean seen, Instant receivedAt) {
+        EmailRecord base = email(folderId, uidValidity, uid, "subject " + uid, List.of());
+        return new EmailRecord(
+                base.accountId(), folderId, uidValidity, uid, base.messageId(), base.inReplyTo(), base.referencesIds(),
+                base.direction(), base.fromAddress(), base.fromName(), base.toAddresses(), base.ccAddresses(),
+                base.subject(), base.subjectNormalized(), base.sentAt(), receivedAt, seen, false, false,
+                base.bodyText(), base.bodyStripped(), false, null, List.of());
     }
 
     private static FetchedAttachment pdf(String partPath) {

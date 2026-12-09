@@ -6,6 +6,7 @@ import dev.perecollet.mailagent.sync.application.port.out.MailServerReader;
 import dev.perecollet.mailagent.sync.application.port.out.MailboxSession;
 import dev.perecollet.mailagent.sync.application.port.out.SyncStateRepository;
 import dev.perecollet.mailagent.sync.domain.EmailRecord;
+import dev.perecollet.mailagent.sync.domain.FlagState;
 import dev.perecollet.mailagent.sync.domain.FolderCursor;
 import dev.perecollet.mailagent.sync.domain.FolderRef;
 import dev.perecollet.mailagent.sync.domain.MailAccount;
@@ -23,8 +24,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Incremental sync (design §5.2). Each batch of emails is stored together with the cursor advanced past it,
- * so a pass interrupted by a failure resumes where it stopped, and the cursor never moves backwards.
+ * Incremental sync (design §5.2) followed by the flags refresh (§5.3). Each batch of emails is stored together
+ * with the cursor advanced past it, so a pass interrupted by a failure resumes where it stopped, and the cursor
+ * never moves backwards. After a successful incremental pass of a folder, the read status of its recent emails is
+ * refreshed and recorded as a separate {@code FLAGS} run.
  */
 public class MailboxSyncService implements SyncMailbox {
 
@@ -66,18 +69,25 @@ public class MailboxSyncService implements SyncMailbox {
                     log.error("Cannot register folder {} of account {}", folder.name(), account.id(), e);
                     continue;
                 }
-                SyncRunResult result = syncFolder(session, cursor);
-                results.add(result);
-                try {
-                    syncState.recordRun(result);
-                } catch (RuntimeException e) {
-                    log.error("Cannot record the sync run of {} in account {}", folder.name(), account.id(), e);
+                FolderOutcome incremental = syncFolder(session, cursor);
+                record(incremental.result(), folder, account, results);
+                if (incremental.result().succeeded()) {
+                    record(refreshFlags(session, incremental.cursor()), folder, account, results);
                 }
             }
         } finally {
             closeQuietly(session, account);
         }
         return results;
+    }
+
+    private void record(SyncRunResult result, FolderRef folder, MailAccount account, List<SyncRunResult> results) {
+        results.add(result);
+        try {
+            syncState.recordRun(result);
+        } catch (RuntimeException e) {
+            log.error("Cannot record the {} run of {} in account {}", result.kind(), folder.name(), account.id(), e);
+        }
     }
 
     /** The folders are already stored and recorded: a failing logout must not lose their results. */
@@ -89,20 +99,58 @@ public class MailboxSyncService implements SyncMailbox {
         }
     }
 
-    private SyncRunResult syncFolder(MailboxSession session, FolderCursor stored) {
+    /** The result of an incremental pass and the cursor it left, after any UIDVALIDITY reset. */
+    private record FolderOutcome(SyncRunResult result, FolderCursor cursor) {
+    }
+
+    private FolderOutcome syncFolder(MailboxSession session, FolderCursor stored) {
         Instant startedAt = clock.instant();
         FolderPass pass = new FolderPass(session, stored);
         try {
             pass.run();
             log.info("Synced {} of account {}: {} messages fetched",
                     stored.folderName(), stored.accountId(), pass.fetched);
-            return SyncRunResult.success(
-                    stored.folderId(), SyncKind.INCREMENTAL, startedAt, clock.instant(), pass.fetched, 0);
+            return new FolderOutcome(SyncRunResult.success(
+                    stored.folderId(), SyncKind.INCREMENTAL, startedAt, clock.instant(), pass.fetched, 0), pass.cursor);
         } catch (RuntimeException e) {
             log.error("Sync of {} of account {} failed after {} messages",
                     stored.folderName(), stored.accountId(), pass.fetched, e);
+            return new FolderOutcome(SyncRunResult.failure(
+                    stored.folderId(), SyncKind.INCREMENTAL, startedAt, clock.instant(), pass.fetched, describe(e)),
+                    pass.cursor);
+        }
+    }
+
+    /**
+     * Refreshes the read status of the folder's emails received within the flags window (design §5.3), in batches.
+     * Never writes the cursor or {@code last_synced_at}. A failure only fails this {@code FLAGS} run.
+     */
+    private SyncRunResult refreshFlags(MailboxSession session, FolderCursor cursor) {
+        Instant startedAt = clock.instant();
+        int checked = 0;
+        int changed = 0;
+        try {
+            if (!cursor.isInitialized()) {
+                throw new IllegalStateException("Cursor of folder %d has no UIDVALIDITY".formatted(cursor.folderId()));
+            }
+            long uidValidity = cursor.uidValidity();
+            List<Long> uids = emailStore.recentUids(
+                    cursor.folderId(), uidValidity, startedAt.minus(settings.flagsWindow()));
+            for (int from = 0; from < uids.size(); from += settings.batchSize()) {
+                List<Long> batch = uids.subList(from, Math.min(from + settings.batchSize(), uids.size()));
+                List<FlagState> flags = session.flags(cursor.folder(), batch);
+                changed += emailStore.updateFlags(cursor.folderId(), uidValidity, flags, clock.instant());
+                checked += flags.size();
+            }
+            log.info("Refreshed flags of {} in account {}: {} checked, {} changed",
+                    cursor.folderName(), cursor.accountId(), checked, changed);
+            return SyncRunResult.success(
+                    cursor.folderId(), SyncKind.FLAGS, startedAt, clock.instant(), checked, changed);
+        } catch (RuntimeException e) {
+            log.error("Flags refresh of {} in account {} failed after {} messages",
+                    cursor.folderName(), cursor.accountId(), checked, e);
             return SyncRunResult.failure(
-                    stored.folderId(), SyncKind.INCREMENTAL, startedAt, clock.instant(), pass.fetched, describe(e));
+                    cursor.folderId(), SyncKind.FLAGS, startedAt, clock.instant(), checked, describe(e));
         }
     }
 

@@ -11,6 +11,7 @@ import dev.perecollet.mailagent.sync.application.service.MailboxSyncService;
 import dev.perecollet.mailagent.sync.application.service.SyncSettings;
 import dev.perecollet.mailagent.sync.domain.HtmlTextConverter;
 import dev.perecollet.mailagent.sync.domain.MailAccounts;
+import java.time.Duration;
 import java.time.Period;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -37,7 +38,7 @@ class SyncConfigTest {
     @Test
     void buildsSettingsFromTheDefaults() {
         contextRunner.run(context -> assertThat(context.getBean(SyncSettings.class))
-                .isEqualTo(new SyncSettings(50, Period.ofMonths(6), 100_000, 10L * 1024 * 1024)));
+                .isEqualTo(new SyncSettings(50, Period.ofMonths(6), 100_000, 10L * 1024 * 1024, Duration.ofDays(7))));
     }
 
     @Test
@@ -47,9 +48,10 @@ class SyncConfigTest {
                         "mailagent.sync.batch-size=20",
                         "mailagent.sync.initial-window=P1M",
                         "mailagent.sync.max-body-chars=5000",
-                        "mailagent.sync.max-attachment-size=2MB")
+                        "mailagent.sync.max-attachment-size=2MB",
+                        "mailagent.sync.flags-window=PT12H")
                 .run(context -> assertThat(context.getBean(SyncSettings.class))
-                        .isEqualTo(new SyncSettings(20, Period.ofMonths(1), 5000, 2L * 1024 * 1024)));
+                        .isEqualTo(new SyncSettings(20, Period.ofMonths(1), 5000, 2L * 1024 * 1024, Duration.ofHours(12))));
     }
 
     @Test

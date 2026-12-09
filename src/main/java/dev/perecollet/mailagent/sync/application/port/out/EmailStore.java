@@ -1,10 +1,12 @@
 package dev.perecollet.mailagent.sync.application.port.out;
 
 import dev.perecollet.mailagent.sync.domain.EmailRecord;
+import dev.perecollet.mailagent.sync.domain.FlagState;
 import dev.perecollet.mailagent.sync.domain.FolderCursor;
+import java.time.Instant;
 import java.util.List;
 
-/** Writes normalized emails to the index. */
+/** Writes normalized emails to the index and keeps their flags up to date. */
 public interface EmailStore {
 
     /**
@@ -22,4 +24,19 @@ public interface EmailStore {
      * @return the number of emails marked as deleted
      */
     int resetFolder(FolderCursor resetCursor);
+
+    /**
+     * UIDs of the folder's stored emails under {@code uidValidity} received at or after {@code since} and not marked
+     * as deleted, in ascending order: the emails whose flags are refreshed (design §5.3).
+     */
+    List<Long> recentUids(long folderId, long uidValidity, Instant since);
+
+    /**
+     * Stores the flags read from the server, in one transaction. Only non-deleted emails of the folder under
+     * {@code uidValidity} are touched: each gets {@code flags_synced_at = syncedAt}, and its read status changes
+     * only where it differs. Unknown UIDs are ignored.
+     *
+     * @return the number of emails whose read status changed
+     */
+    int updateFlags(long folderId, long uidValidity, List<FlagState> flags, Instant syncedAt);
 }

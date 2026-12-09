@@ -3,10 +3,12 @@ package dev.perecollet.mailagent.sync.adapter.out.imap;
 import dev.perecollet.mailagent.sync.application.port.out.MailServerException;
 import dev.perecollet.mailagent.sync.application.port.out.MailboxSession;
 import dev.perecollet.mailagent.sync.domain.FetchedMessage;
+import dev.perecollet.mailagent.sync.domain.FlagState;
 import dev.perecollet.mailagent.sync.domain.FolderRef;
 import dev.perecollet.mailagent.sync.domain.FolderRole;
 import dev.perecollet.mailagent.sync.domain.MailboxStatus;
 import jakarta.mail.FetchProfile;
+import jakarta.mail.Flags;
 import jakarta.mail.Folder;
 import jakarta.mail.Message;
 import jakarta.mail.MessageRemovedException;
@@ -138,6 +140,37 @@ final class AngusMailboxSession implements MailboxSession {
                 parse(imapFolder, message, fetched);
             }
             return fetched;
+        });
+    }
+
+    @Override
+    public List<FlagState> flags(FolderRef folder, List<Long> uids) {
+        Objects.requireNonNull(uids, "uids");
+        if (uids.isEmpty()) {
+            return List.of();
+        }
+        return call("fetch flags", folder, () -> {
+            IMAPFolder imapFolder = open(folder);
+            long[] requested = uids.stream().mapToLong(Long::longValue).toArray();
+            Message[] messages = Arrays.stream(imapFolder.getMessagesByUID(requested))
+                    .filter(Objects::nonNull)
+                    .filter(message -> !message.isExpunged())
+                    .toArray(Message[]::new);
+            FetchProfile profile = new FetchProfile();
+            profile.add(UIDFolder.FetchProfileItem.UID);
+            profile.add(FetchProfile.Item.FLAGS);
+            imapFolder.fetch(messages, profile);
+            List<FlagState> flags = new ArrayList<>(messages.length);
+            for (Message message : messages) {
+                try {
+                    if (!message.isExpunged()) {
+                        flags.add(new FlagState(imapFolder.getUID(message), message.isSet(Flags.Flag.SEEN)));
+                    }
+                } catch (MessageRemovedException e) {
+                    log.debug("Account {}: a message was expunged while reading flags, skipped", accountId);
+                }
+            }
+            return flags;
         });
     }
 

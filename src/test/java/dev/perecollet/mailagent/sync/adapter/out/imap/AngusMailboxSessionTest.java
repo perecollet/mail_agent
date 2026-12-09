@@ -3,6 +3,7 @@ package dev.perecollet.mailagent.sync.adapter.out.imap;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -14,9 +15,11 @@ import static org.mockito.Mockito.verify;
 
 import dev.perecollet.mailagent.sync.application.port.out.MailServerException;
 import dev.perecollet.mailagent.sync.domain.FetchedMessage;
+import dev.perecollet.mailagent.sync.domain.FlagState;
 import dev.perecollet.mailagent.sync.domain.FolderRef;
 import dev.perecollet.mailagent.sync.domain.FolderRole;
 import jakarta.mail.FetchProfile;
+import jakarta.mail.Flags;
 import jakarta.mail.Folder;
 import jakarta.mail.Message;
 import jakarta.mail.MessageRemovedException;
@@ -169,6 +172,68 @@ class AngusMailboxSessionTest {
                 .thenThrow(new MailServerException("failed", new MessagingException("connection lost")));
 
         assertThatThrownBy(() -> session.fetch(INBOX, List.of(1L))).isInstanceOf(MailServerException.class);
+    }
+
+    @Test
+    void flagsAreReadWithoutTheMessageContent() throws MessagingException {
+        IMAPMessage seen = message(1);
+        IMAPMessage unseen = message(2);
+        lenient().when(seen.isSet(Flags.Flag.SEEN)).thenReturn(true);
+        lenient().when(unseen.isSet(Flags.Flag.SEEN)).thenReturn(false);
+        lenient().when(inbox.getMessagesByUID(any(long[].class))).thenReturn(new Message[] {seen, unseen});
+
+        List<FlagState> flags = session.flags(INBOX, List.of(1L, 2L));
+
+        assertThat(flags).containsExactlyInAnyOrder(new FlagState(1, true), new FlagState(2, false));
+        ArgumentCaptor<FetchProfile> profile = ArgumentCaptor.forClass(FetchProfile.class);
+        verify(inbox, atLeastOnce()).fetch(any(), profile.capture());
+        assertThat(profile.getAllValues()).allSatisfy(captured -> {
+            assertThat(captured.contains(FetchProfile.Item.FLAGS)).isTrue();
+            assertThat(captured.contains(IMAPFolder.FetchProfileItem.MESSAGE)).isFalse();
+            assertThat(captured.contains(FetchProfile.Item.CONTENT_INFO)).isFalse();
+            assertThat(captured.contains(FetchProfile.Item.ENVELOPE)).isFalse();
+        });
+        verify(inbox, atLeastOnce()).open(Folder.READ_ONLY);
+        verify(inbox, never()).open(Folder.READ_WRITE);
+    }
+
+    @Test
+    void readingFlagsNeverWritesAnything() throws MessagingException {
+        IMAPMessage message = message(1);
+        lenient().when(message.isSet(Flags.Flag.SEEN)).thenReturn(true);
+        lenient().when(inbox.getMessagesByUID(any(long[].class))).thenReturn(new Message[] {message});
+
+        session.flags(INBOX, List.of(1L));
+
+        verify(message, never()).setFlag(any(), anyBoolean());
+        verify(message, never()).setFlags(any(), anyBoolean());
+        verify(inbox, never()).setFlags(any(Message[].class), any(), anyBoolean());
+        verify(inbox, never()).expunge();
+    }
+
+    @Test
+    void flagsOmitUidsThatAreGoneOrBeingExpunged() throws MessagingException {
+        IMAPMessage kept = message(1);
+        IMAPMessage expunged = message(3);
+        lenient().when(expunged.isExpunged()).thenReturn(true);
+        // The server returns no message (null) for UID 2.
+        lenient().when(inbox.getMessagesByUID(any(long[].class))).thenReturn(new Message[] {kept, null, expunged});
+
+        assertThat(session.flags(INBOX, List.of(1L, 2L, 3L))).containsExactly(new FlagState(1, false));
+    }
+
+    @Test
+    void anEmptyUidListDoesNotTouchTheServer() throws MessagingException {
+        assertThat(session.flags(INBOX, List.of())).isEmpty();
+
+        verify(inbox, never()).open(anyInt());
+    }
+
+    @Test
+    void aServerErrorWhileReadingFlagsBecomesAMailServerException() throws MessagingException {
+        lenient().doThrow(new MessagingException("NO invented failure")).when(inbox).open(anyInt());
+
+        assertThatThrownBy(() -> session.flags(INBOX, List.of(1L))).isInstanceOf(MailServerException.class);
     }
 
     private static IMAPFolder folder(String fullName, String... attributes) throws MessagingException {

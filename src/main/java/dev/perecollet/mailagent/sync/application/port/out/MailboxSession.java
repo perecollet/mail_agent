@@ -1,6 +1,7 @@
 package dev.perecollet.mailagent.sync.application.port.out;
 
 import dev.perecollet.mailagent.sync.domain.FetchedMessage;
+import dev.perecollet.mailagent.sync.domain.FlagState;
 import dev.perecollet.mailagent.sync.domain.FolderRef;
 import dev.perecollet.mailagent.sync.domain.MailboxStatus;
 import java.time.LocalDate;
@@ -33,6 +34,12 @@ public interface MailboxSession extends AutoCloseable {
 
     /** Fetches the given messages without marking them as read. UIDs no longer on the server are skipped. */
     List<FetchedMessage> fetch(FolderRef folder, List<Long> uids);
+
+    /**
+     * Reads the current {@code \Seen} flag of the given messages ({@code UID FETCH … FLAGS}) without changing it.
+     * UIDs no longer on the server are absent from the result.
+     */
+    List<FlagState> flags(FolderRef folder, List<Long> uids);
 
     /** Closes the session and its connections; failures are not reported to the caller. */
     @Override
