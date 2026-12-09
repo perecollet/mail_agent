@@ -55,7 +55,9 @@ dev.perecollet.mailagent
 ├── config/                            cross-cutting configuration
 │   ├── MailAgentProperties            mailagent.* (accounts, sync, timezone)
 │   ├── ClockConfig                    Clock in mailagent.timezone (injectable in tests)
-│   └── SyncConfig                     SyncSettings and ImapSettings built from mailagent.sync.*
+│   ├── SchedulingConfig               @EnableScheduling (single-thread pool, design D9)
+│   └── SyncConfig                     MailAccounts, SyncSettings, ImapSettings, MessageNormalizer and the
+│                                      SyncMailbox use case, built from mailagent.*
 │
 ├── mail/                              read side: queries over the indexed mailbox
 │   ├── domain/
@@ -185,6 +187,8 @@ from one account and receiving the reply in another.
 | Run cleanup | Daily, with reconciliation | Deletes `sync_run` rows older than 30 days |
 
 `fixedDelay` counts from the end of the previous cycle, so a long first import never overlaps the next cycle.
+`SyncScheduler` syncs the accounts in configuration order; a failing account is logged (account id only) and does
+not stop the others. `mailagent.sync.enabled=false` removes the scheduler (integration tests set it).
 The cron uses the `zone` attribute of `@Scheduled` with `mailagent.timezone`: the container runs in UTC.
 
 ### 5.2 Incremental sync of one folder
