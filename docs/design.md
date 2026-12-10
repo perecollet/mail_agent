@@ -352,6 +352,21 @@ current UIDVALIDITY that are not on the server get `deleted_at`. Each folder is 
   count as deletions.
   A small shortfall, such as a message expunged between `STATUS` and the listing, passes.
 - Marking is idempotent and never revives a row: already deleted emails keep their `deleted_at`.
+- **Folders the server no longer lists.** `resolveFolders` skips a configured folder that does not exist, so the
+  loop above never visits a folder deleted or renamed by another client. After it, every stored folder of the
+  account that has been synchronized (`uid_validity` set) and was not resolved this run, configured or not, is
+  looked up in the server's full folder listing (`LIST "" "*"`, read only when there is such a folder):
+  - listed (e.g. removed from the configuration, still on the server): its miss counter is reset and nothing else
+    happens;
+  - not listed: `mail_folder.missed_reconciles` (V3) is incremented. Once it reaches **3 consecutive
+    reconciliations** (three days), the folder's live emails under its stored UIDVALIDITY get `deleted_at`,
+    recorded as a `RECONCILE` run (`messages_fetched` = 0, `messages_updated` = emails marked). Later runs find
+    nothing live and record no run.
+  - The counter is reset whenever the folder is seen again: listed by the reconciliation or resolved by any sync
+    cycle (`loadOrCreate`). A folder recreated later gets a new UIDVALIDITY and is imported again.
+  - A failed or empty folder listing, or one that lacks a folder resolved in the same run, counts no miss and
+    marks nothing: it is never evidence that folders are gone. The counter counts reconciliation runs (one a day
+    under the cron); three in a row absorb a transient listing glitch, since a false deletion would be irreversible.
 - A failing folder or account does not stop the others. After every account, the `sync_run` cleanup always runs:
   rows that started more than `run-retention` (30 days) ago are deleted.
 

@@ -94,6 +94,19 @@ class AngusMailboxSessionTest {
     }
 
     @Test
+    void folderNamesListsEveryFolderOnTheServerByFullName() throws MessagingException {
+        assertThat(session.folderNames()).containsExactly("INBOX", "[Mail]/Enviados");
+        verify(root).list("*");
+    }
+
+    @Test
+    void aServerErrorWhileListingFoldersBecomesAMailServerException() throws MessagingException {
+        lenient().when(root.list(anyString())).thenThrow(new MessagingException("NO invented failure"));
+
+        assertThatThrownBy(() -> session.folderNames()).isInstanceOf(MailServerException.class);
+    }
+
+    @Test
     void aMissingUidNextIsNull() throws MessagingException {
         lenient().when(inbox.getUIDValidity()).thenReturn(100L);
         lenient().when(inbox.getUIDNext()).thenReturn(-1L);

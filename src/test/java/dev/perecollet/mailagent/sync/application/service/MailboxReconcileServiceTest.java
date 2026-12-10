@@ -337,6 +337,194 @@ class MailboxReconcileServiceTest {
         verify(emailStore, never()).updateFlags(eq(7L), anyLong(), any(), any());
     }
 
+    // --- Folders the server no longer lists (design §5.4) ---
+
+    private static final FolderRef ARCHIVE = new FolderRef("Archive", FolderRole.OTHER);
+
+    @Test
+    void aStoredFolderMissingFromTheServerIsCountedButNothingIsMarkedBeforeTheThreshold() {
+        folders(INBOX);
+        reconcilesInboxWithNothingGone();
+        storedFolders(cursor(INBOX, 7L), cursor(ARCHIVE, 9L));
+        when(session.folderNames()).thenReturn(List.of("INBOX", "Sent"));
+        when(syncState.recordFolderMiss(9L)).thenReturn(MailboxReconcileService.MISSES_BEFORE_DELETION - 1);
+
+        List<SyncRunResult> results = service.reconcileAccount(ACCOUNT);
+
+        verify(syncState).recordFolderMiss(9L);
+        verify(syncState, never()).recordFolderMiss(7L);
+        verify(emailStore, never()).liveUids(eq(9L), anyLong());
+        verify(emailStore, never()).markDeleted(anyLong(), anyLong(), anyCollection(), any());
+        assertThat(results).extracting(SyncRunResult::folderId).containsExactly(7L);
+    }
+
+    @Test
+    void aStoredFolderMissingForThreeReconciliationsInARowHasItsLiveEmailsMarkedDeleted() {
+        folders(INBOX);
+        reconcilesInboxWithNothingGone();
+        storedFolders(cursor(INBOX, 7L), cursor(ARCHIVE, 9L));
+        when(session.folderNames()).thenReturn(List.of("INBOX"));
+        when(syncState.recordFolderMiss(9L)).thenReturn(MailboxReconcileService.MISSES_BEFORE_DELETION);
+        when(emailStore.liveUids(9L, 300L)).thenReturn(List.of(4L, 8L));
+        when(emailStore.markDeleted(9L, 300L, List.of(4L, 8L), NOW)).thenReturn(2);
+
+        List<SyncRunResult> results = service.reconcileAccount(ACCOUNT);
+
+        assertThat(results).hasSize(2);
+        assertThat(results.get(1)).satisfies(result -> {
+            assertThat(result.folderId()).isEqualTo(9L);
+            assertThat(result.kind()).isEqualTo(SyncKind.RECONCILE);
+            assertThat(result.succeeded()).isTrue();
+            assertThat(result.messagesFetched()).isZero();
+            assertThat(result.messagesUpdated()).isEqualTo(2);
+        });
+        verify(syncState).recordRun(results.get(1));
+    }
+
+    @Test
+    void aMissingFolderWithNoLiveEmailLeftRecordsNoRun() {
+        folders(INBOX);
+        reconcilesInboxWithNothingGone();
+        storedFolders(cursor(ARCHIVE, 9L));
+        when(session.folderNames()).thenReturn(List.of("INBOX"));
+        when(syncState.recordFolderMiss(9L)).thenReturn(MailboxReconcileService.MISSES_BEFORE_DELETION + 5);
+        when(emailStore.liveUids(9L, 300L)).thenReturn(List.of());
+
+        List<SyncRunResult> results = service.reconcileAccount(ACCOUNT);
+
+        assertThat(results).extracting(SyncRunResult::folderId).containsExactly(7L);
+        verify(emailStore, never()).markDeleted(anyLong(), anyLong(), anyCollection(), any());
+    }
+
+    @Test
+    void aStoredFolderStillOnTheServerButNoLongerConfiguredHasItsMissesClearedAndIsNotTouched() {
+        folders(INBOX);
+        reconcilesInboxWithNothingGone();
+        storedFolders(cursor(INBOX, 7L), cursor(ARCHIVE, 9L));
+        when(session.folderNames()).thenReturn(List.of("INBOX", "Archive"));
+
+        service.reconcileAccount(ACCOUNT);
+
+        verify(syncState).clearFolderMisses(9L);
+        verify(syncState, never()).recordFolderMiss(anyLong());
+        verify(emailStore, never()).liveUids(eq(9L), anyLong());
+    }
+
+    @Test
+    void aFailedFolderListingCountsNoMissAndMarksNothing() {
+        folders(INBOX);
+        reconcilesInboxWithNothingGone();
+        storedFolders(cursor(ARCHIVE, 9L));
+        when(session.folderNames()).thenThrow(new MailServerException("LIST failed"));
+
+        List<SyncRunResult> results = service.reconcileAccount(ACCOUNT);
+
+        verify(syncState, never()).recordFolderMiss(anyLong());
+        verify(syncState, never()).clearFolderMisses(anyLong());
+        verify(emailStore, never()).markDeleted(anyLong(), anyLong(), anyCollection(), any());
+        assertThat(results).extracting(SyncRunResult::folderId).containsExactly(7L);
+        verify(session).close();
+    }
+
+    @Test
+    void anEmptyFolderListingCountsNoMissAndMarksNothing() {
+        folders(INBOX);
+        reconcilesInboxWithNothingGone();
+        storedFolders(cursor(ARCHIVE, 9L));
+        when(session.folderNames()).thenReturn(List.of());
+
+        service.reconcileAccount(ACCOUNT);
+
+        verify(syncState, never()).recordFolderMiss(anyLong());
+        verify(emailStore, never()).markDeleted(anyLong(), anyLong(), anyCollection(), any());
+    }
+
+    @Test
+    void aFolderListingWithoutAFolderResolvedInTheSameRunCountsNoMiss() {
+        folders(INBOX);
+        reconcilesInboxWithNothingGone();
+        storedFolders(cursor(ARCHIVE, 9L));
+        when(session.folderNames()).thenReturn(List.of("Sent"));
+
+        service.reconcileAccount(ACCOUNT);
+
+        verify(syncState, never()).recordFolderMiss(anyLong());
+        verify(syncState, never()).clearFolderMisses(anyLong());
+        verify(emailStore, never()).markDeleted(anyLong(), anyLong(), anyCollection(), any());
+    }
+
+    @Test
+    void foldersAlreadyReconciledOrNeverSynchronizedDoNotTriggerAFolderListing() {
+        folders(INBOX);
+        reconcilesInboxWithNothingGone();
+        storedFolders(cursor(INBOX, 7L), FolderCursor.uninitialized(9L, ACCOUNT_ID, ARCHIVE));
+
+        service.reconcileAccount(ACCOUNT);
+
+        verify(session, never()).folderNames();
+        verify(syncState, never()).recordFolderMiss(anyLong());
+    }
+
+    @Test
+    void anEmptyConfiguredResolutionStillCountsMissingFolders() {
+        // Every configured folder is gone: the folders still listed prove the listing itself is not empty.
+        folders();
+        storedFolders(cursor(INBOX, 7L));
+        when(session.folderNames()).thenReturn(List.of("Other"));
+        when(syncState.recordFolderMiss(7L)).thenReturn(1);
+
+        assertThat(service.reconcileAccount(ACCOUNT)).isEmpty();
+
+        verify(syncState).recordFolderMiss(7L);
+    }
+
+    @Test
+    void aFailureOnOneMissingFolderBecomesAFailedRunAndTheNextIsStillCounted() {
+        folders(INBOX);
+        reconcilesInboxWithNothingGone();
+        FolderRef other = new FolderRef("Other", FolderRole.OTHER);
+        storedFolders(cursor(ARCHIVE, 9L), cursor(other, 11L));
+        when(session.folderNames()).thenReturn(List.of("INBOX"));
+        when(syncState.recordFolderMiss(9L)).thenThrow(new IllegalStateException("database down"));
+        when(syncState.recordFolderMiss(11L)).thenReturn(1);
+
+        List<SyncRunResult> results = service.reconcileAccount(ACCOUNT);
+
+        assertThat(results).hasSize(2);
+        assertThat(results.get(1)).satisfies(result -> {
+            assertThat(result.folderId()).isEqualTo(9L);
+            assertThat(result.succeeded()).isFalse();
+            assertThat(result.errorMessage()).contains("database down");
+        });
+        verify(syncState).recordFolderMiss(11L);
+    }
+
+    @Test
+    void aFailureLoadingTheStoredFoldersKeepsTheConfiguredFoldersResults() {
+        folders(INBOX);
+        reconcilesInboxWithNothingGone();
+        when(syncState.storedFolders(ACCOUNT_ID)).thenThrow(new IllegalStateException("database down"));
+
+        assertThat(service.reconcileAccount(ACCOUNT)).hasSize(1);
+
+        verify(session, never()).folderNames();
+    }
+
+    private void reconcilesInboxWithNothingGone() {
+        stored(INBOX, 7L, 300L, 5);
+        when(session.status(INBOX)).thenReturn(new MailboxStatus(300L, 5L, 1));
+        when(session.allUids(INBOX)).thenReturn(List.of(1L));
+        when(emailStore.liveUids(7L, 300L)).thenReturn(List.of(1L));
+    }
+
+    private void storedFolders(FolderCursor... cursors) {
+        when(syncState.storedFolders(ACCOUNT_ID)).thenReturn(List.of(cursors));
+    }
+
+    private static FolderCursor cursor(FolderRef folder, long folderId) {
+        return new FolderCursor(folderId, ACCOUNT_ID, folder, 300L, 5L);
+    }
+
     private static List<Long> uids(long from, long to) {
         return LongStream.rangeClosed(from, to).boxed().toList();
     }

@@ -20,6 +20,12 @@ public interface MailboxSession extends AutoCloseable {
      */
     List<FolderRef> resolveFolders(List<String> configured);
 
+    /**
+     * Full names of every folder the server lists ({@code LIST "" "*"}), whether configured or not, for
+     * reconciliation of stored folders that disappeared (design §5.4).
+     */
+    List<String> folderNames();
+
     /** UIDVALIDITY, UIDNEXT and message count of a folder. */
     MailboxStatus status(FolderRef folder);
 
