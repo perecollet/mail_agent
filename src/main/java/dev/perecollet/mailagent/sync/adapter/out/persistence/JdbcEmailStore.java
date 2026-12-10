@@ -56,15 +56,16 @@ public class JdbcEmailStore implements EmailStore {
             """;
 
     /**
-     * Moves the cursor forward only: under the same UIDVALIDITY the stored {@code last_uid} is kept when it is
-     * already higher (a retried or out-of-order batch never rewinds it).
+     * Initializes the cursor or moves it forward under the same UIDVALIDITY: the stored {@code last_uid} is kept
+     * when it is already higher (a retried or out-of-order batch never rewinds it). A different stored UIDVALIDITY
+     * matches no row: that change must go through {@link #resetFolder}.
      */
     private static final String ADVANCE_CURSOR = """
             UPDATE mail_folder
-               SET last_uid = CASE WHEN uid_validity = :uidValidity THEN GREATEST(last_uid, :lastUid)
-                                   ELSE :lastUid END,
+               SET last_uid = GREATEST(last_uid, :lastUid),
                    uid_validity = :uidValidity
              WHERE id = :folderId
+               AND (uid_validity IS NULL OR uid_validity = :uidValidity)
             """;
 
     private static final String MARK_OTHER_UID_VALIDITY_DELETED = """
@@ -141,9 +142,9 @@ public class JdbcEmailStore implements EmailStore {
     /**
      * {@inheritDoc}
      *
-     * <p>Precondition: the cursor's UIDVALIDITY is the folder's current one. A different UIDVALIDITY replaces the
-     * stored one without marking the old emails as deleted; UIDVALIDITY changes must go through
-     * {@link #resetFolder} first.
+     * <p>The cursor's UIDVALIDITY must be the folder's stored one (or the folder must have none yet): a different
+     * one is refused with {@link IllegalStateException} and nothing is written, because UIDVALIDITY changes must go
+     * through {@link #resetFolder}, which marks the old emails as deleted.
      */
     @Override
     @Transactional
@@ -163,7 +164,11 @@ public class JdbcEmailStore implements EmailStore {
                 .param("uidValidity", uidValidity)
                 .param("lastUid", advancedCursor.lastUid())
                 .update();
-        requireFolderRow(updated, advancedCursor.folderId());
+        if (updated != 1) {
+            throw new IllegalStateException(("Folder %d does not exist or is stored under another UIDVALIDITY than %d;"
+                    + " UIDVALIDITY changes must go through resetFolder")
+                    .formatted(advancedCursor.folderId(), uidValidity));
+        }
         for (EmailRecord email : emails) {
             insertEmail(email).ifPresent(emailId -> insertAttachments(emailId, email.attachments()));
         }

@@ -83,6 +83,7 @@ class JdbcEmailStoreIT {
     void naturalKeyIncludesFolderAndUidValidity() {
         store.storeBatch(List.of(email(inboxId, UID_VALIDITY, 1, "a", List.of())), cursor(inboxId, UID_VALIDITY, 1));
         store.storeBatch(List.of(email(sentId, UID_VALIDITY, 1, "b", List.of())), cursor(sentId, UID_VALIDITY, 1));
+        store.resetFolder(cursor(inboxId, 200, 0));
         store.storeBatch(List.of(email(inboxId, 200, 1, "c", List.of())), cursor(inboxId, 200, 1));
 
         assertThat(emailIds()).hasSize(3);
@@ -215,20 +216,35 @@ class JdbcEmailStoreIT {
                         email(inboxId, UID_VALIDITY, 1, "old", List.of()),
                         email(inboxId, UID_VALIDITY, 2, "old", List.of())),
                 cursor(inboxId, UID_VALIDITY, 2));
-        store.storeBatch(List.of(email(inboxId, 200, 1, "new", List.of())), cursor(inboxId, 200, 1));
         store.storeBatch(List.of(email(sentId, UID_VALIDITY, 1, "other", List.of())), cursor(sentId, UID_VALIDITY, 1));
 
         int marked = store.resetFolder(cursor(inboxId, 200, 0));
+        store.storeBatch(List.of(email(inboxId, 200, 1, "new", List.of())), cursor(inboxId, 200, 1));
 
         assertThat(marked).isEqualTo(2);
         assertThat(jdbc.sql("SELECT subject FROM email WHERE deleted_at IS NOT NULL").query(String.class).list())
                 .containsExactly("old", "old");
-        assertThat(storedCursor(inboxId)).isEqualTo("200:0");
+        assertThat(storedCursor(inboxId)).isEqualTo("200:1");
         assertThat(storedCursor(sentId)).isEqualTo("100:1");
 
         List<String> deletedAt = deletionTimes();
         assertThat(store.resetFolder(cursor(inboxId, 200, 0))).isZero();
         assertThat(deletionTimes()).isEqualTo(deletedAt);
+    }
+
+    @Test
+    void storeBatchUnderAnotherUidValidityThanTheStoredOneFailsWithoutWritingAnything() {
+        store.storeBatch(List.of(email(inboxId, UID_VALIDITY, 1, "old", List.of())), cursor(inboxId, UID_VALIDITY, 1));
+        List<Long> ids = emailIds();
+        List<EmailRecord> batch = List.of(email(inboxId, 200, 1, "new", List.of(pdf("2"))));
+
+        assertThatThrownBy(() -> store.storeBatch(batch, cursor(inboxId, 200, 1)))
+                .isInstanceOf(IllegalStateException.class);
+
+        assertThat(emailIds()).isEqualTo(ids);
+        assertThat(deletionTimes()).containsExactly("-");
+        assertThat(jdbc.sql("SELECT count(*) FROM email_attachment").query(Long.class).single()).isZero();
+        assertThat(storedCursor(inboxId)).isEqualTo("100:1");
     }
 
     @Test
@@ -314,7 +330,7 @@ class JdbcEmailStoreIT {
                         emailAt(inboxId, UID_VALIDITY, 3, false, since.plusSeconds(86_400)),
                         emailAt(inboxId, UID_VALIDITY, 4, false, since.plusSeconds(60))),
                 cursor(inboxId, UID_VALIDITY, 4));
-        store.storeBatch(List.of(emailAt(inboxId, 200, 1, false, since.plusSeconds(60))), cursor(inboxId, 200, 1));
+        storeLiveEmailUnderAnotherUidValidity(emailAt(inboxId, 200, 1, false, since.plusSeconds(60)));
         store.storeBatch(
                 List.of(emailAt(sentId, UID_VALIDITY, 1, false, since.plusSeconds(60))), cursor(sentId, UID_VALIDITY, 1));
         jdbc.sql("UPDATE email SET deleted_at = now() WHERE folder_id = ? AND uid_validity = ? AND uid = 4")
@@ -381,7 +397,7 @@ class JdbcEmailStoreIT {
                         emailAt(inboxId, UID_VALIDITY, 1, false, RECEIVED_AT),
                         emailAt(inboxId, UID_VALIDITY, 2, false, RECEIVED_AT)),
                 cursor(inboxId, UID_VALIDITY, 2));
-        store.storeBatch(List.of(emailAt(inboxId, 200, 1, false, RECEIVED_AT)), cursor(inboxId, 200, 1));
+        storeLiveEmailUnderAnotherUidValidity(emailAt(inboxId, 200, 1, false, RECEIVED_AT));
         store.storeBatch(
                 List.of(emailAt(sentId, UID_VALIDITY, 1, false, RECEIVED_AT)), cursor(sentId, UID_VALIDITY, 1));
         jdbc.sql("UPDATE email SET deleted_at = now() WHERE folder_id = ? AND uid_validity = ? AND uid = 2")
@@ -416,7 +432,7 @@ class JdbcEmailStoreIT {
                         emailAt(inboxId, UID_VALIDITY, 2, false, RECEIVED_AT),
                         emailAt(inboxId, UID_VALIDITY, 3, false, RECEIVED_AT)),
                 cursor(inboxId, UID_VALIDITY, 3));
-        store.storeBatch(List.of(emailAt(inboxId, 200, 9, false, RECEIVED_AT)), cursor(inboxId, 200, 9));
+        storeLiveEmailUnderAnotherUidValidity(emailAt(inboxId, 200, 9, false, RECEIVED_AT));
         store.storeBatch(
                 List.of(emailAt(sentId, UID_VALIDITY, 7, false, RECEIVED_AT)), cursor(sentId, UID_VALIDITY, 7));
         jdbc.sql("UPDATE email SET deleted_at = now() WHERE folder_id = ? AND uid_validity = ? AND uid = 2")
@@ -436,7 +452,7 @@ class JdbcEmailStoreIT {
                         emailAt(inboxId, UID_VALIDITY, 2, false, RECEIVED_AT),
                         emailAt(inboxId, UID_VALIDITY, 3, false, RECEIVED_AT)),
                 cursor(inboxId, UID_VALIDITY, 3));
-        store.storeBatch(List.of(emailAt(inboxId, 200, 1, false, RECEIVED_AT)), cursor(inboxId, 200, 1));
+        storeLiveEmailUnderAnotherUidValidity(emailAt(inboxId, 200, 1, false, RECEIVED_AT));
         store.storeBatch(
                 List.of(emailAt(sentId, UID_VALIDITY, 1, false, RECEIVED_AT)), cursor(sentId, UID_VALIDITY, 1));
         Instant at = Instant.parse("2030-01-01T00:00:00Z");
@@ -481,6 +497,25 @@ class JdbcEmailStoreIT {
                 .params(ACCOUNT, name, role.name())
                 .query(Long.class)
                 .single();
+    }
+
+    /**
+     * Seeds a live email under another UIDVALIDITY than the folder's stored one, a state the store itself never
+     * produces (it refuses a different UIDVALIDITY and resetFolder marks the old emails deleted), to prove the
+     * queries filter by UIDVALIDITY and not only by {@code deleted_at}. The folder's cursor is left unchanged.
+     */
+    private void storeLiveEmailUnderAnotherUidValidity(EmailRecord email) {
+        Map<String, Object> saved = jdbc.sql("SELECT uid_validity, last_uid FROM mail_folder WHERE id = ?")
+                .param(email.folderId())
+                .query()
+                .singleRow();
+        jdbc.sql("UPDATE mail_folder SET uid_validity = NULL, last_uid = 0 WHERE id = ?")
+                .param(email.folderId())
+                .update();
+        store.storeBatch(List.of(email), cursor(email.folderId(), email.uidValidity(), email.uid()));
+        jdbc.sql("UPDATE mail_folder SET uid_validity = ?, last_uid = ? WHERE id = ?")
+                .params(saved.get("uid_validity"), saved.get("last_uid"), email.folderId())
+                .update();
     }
 
     private static FolderCursor cursor(long folderId, long uidValidity, long lastUid) {

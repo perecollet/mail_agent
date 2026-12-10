@@ -291,9 +291,9 @@ Rules:
   window will never be pending, so the next cycle does not search the whole history again.
 - **First sync:** last 6 months only (configurable), in resumable batches: the cursor is stored after each batch.
 - **UIDVALIDITY change:** the folder's emails under the old UIDVALIDITY get `deleted_at`, and the folder is
-  imported again from scratch. It always goes through `EmailStore.resetFolder`: `EmailStore.storeBatch` given a
-  different UIDVALIDITY just replaces the stored one and marks nothing deleted, and `SyncStateRepository.save`
-  refuses it.
+  imported again from scratch. It always goes through `EmailStore.resetFolder`: `EmailStore.storeBatch` and
+  `SyncStateRepository.save` both refuse a cursor whose UIDVALIDITY differs from the stored one
+  (`IllegalStateException`, nothing written).
 - **Who writes the cursor:** `EmailStore.storeBatch` (with each batch), `EmailStore.resetFolder` (UIDVALIDITY
   change) and `SyncStateRepository.save` (first initialization, jump to `UIDNEXT − 1`).
 - **`mail_folder.last_synced_at`** = end of the last successful incremental pass, written by
