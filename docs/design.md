@@ -626,7 +626,10 @@ question → check daily budget
   logged. Group messages and forwards are ignored as well.
 - **References:** `ReplyReferences` replaces each `[[mail:ID]]` / `[[att:ID]]` with a numbered reference and an
   inline button (`callback_data` such as `m:812` or `a:3301`, within the 64-byte limit). Only ids returned by a
-  tool in the same run are accepted, so the model cannot make references up.
+  tool in the same run are accepted, so the model cannot make references up. Each id is checked against its own
+  kind (email or attachment); unknown, non-numeric or out-of-range ids are removed from the text together with the
+  space before them; repeated citations of the same email or attachment share one number. Text that is not a
+  citation (e.g. `[[note:1]]` or an unclosed `[[mail:1`) is left as it is.
 - **"View email" button:** reads from Postgres and shows the content without going through Claude. Works for
   protected emails too.
 - **"Download attachment" button:** `AttachmentDownloader` opens the folder read-only, checks UIDVALIDITY is
