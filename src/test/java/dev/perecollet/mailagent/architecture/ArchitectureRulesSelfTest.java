@@ -8,6 +8,9 @@ import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.lang.ArchRule;
 import dev.perecollet.mailagent.agent.selftestfixture.AgentUsingSyncInternals;
 import dev.perecollet.mailagent.agent.selftestfixture.AgentUsingSyncPort;
+import dev.perecollet.mailagent.architecture.fixtures.jpa.HibernateOutsideAgentPersistence;
+import dev.perecollet.mailagent.architecture.fixtures.jpa.JpaOutsideAgentPersistence;
+import dev.perecollet.mailagent.architecture.fixtures.jpa.SpringDataJpaOutsideAgentPersistence;
 import dev.perecollet.mailagent.architecture.fixtures.mailcalls.FolderExpunger;
 import dev.perecollet.mailagent.architecture.fixtures.mailcalls.FolderOpener;
 import dev.perecollet.mailagent.architecture.fixtures.mailcalls.MessageFlagger;
@@ -68,6 +71,16 @@ class ArchitectureRulesSelfTest {
     void jakartaMailOutsideImapAdapterIsRejected() {
         assertViolated(ArchitectureTest.JAKARTA_MAIL_ONLY_IN_IMAP_ADAPTER, ReadOnlyReader.class);
         assertSatisfied(ArchitectureTest.JAKARTA_MAIL_ONLY_IN_IMAP_ADAPTER, PlainDomain.class);
+    }
+
+    @Test
+    void jpaOutsideAgentPersistenceIsRejected() throws ClassNotFoundException {
+        assertViolated(ArchitectureTest.JPA_ONLY_IN_AGENT_PERSISTENCE, JpaOutsideAgentPersistence.class);
+        assertViolated(ArchitectureTest.JPA_ONLY_IN_AGENT_PERSISTENCE, HibernateOutsideAgentPersistence.class);
+        assertViolated(ArchitectureTest.JPA_ONLY_IN_AGENT_PERSISTENCE, SpringDataJpaOutsideAgentPersistence.class);
+        Class<?> allowed = Class.forName(
+                "dev.perecollet.mailagent.agent.adapter.out.persistence.JpaInAgentPersistenceFixture");
+        assertSatisfied(ArchitectureTest.JPA_ONLY_IN_AGENT_PERSISTENCE, allowed, PlainDomain.class);
     }
 
     @Test
