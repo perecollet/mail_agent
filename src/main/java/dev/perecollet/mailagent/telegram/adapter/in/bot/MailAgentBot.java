@@ -1,0 +1,103 @@
+package dev.perecollet.mailagent.telegram.adapter.in.bot;
+
+import dev.perecollet.mailagent.agent.application.port.in.AskAgent;
+import dev.perecollet.mailagent.agent.domain.AgentReply;
+import java.util.Objects;
+import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.telegram.telegrambots.longpolling.util.DefaultLongPollingUpdateConsumer;
+import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
+import org.telegram.telegrambots.meta.api.objects.Update;
+import org.telegram.telegrambots.meta.api.objects.message.Message;
+import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
+import org.telegram.telegrambots.meta.generics.TelegramClient;
+
+/**
+ * The Telegram bot (design §9): receives updates by long polling and answers questions through {@link AskAgent}.
+ *
+ * <p>Only private text messages from a chat in the allowlist reach the agent. Updates from any other chat are
+ * ignored silently (nothing is sent back) and logged with the chat id only; group messages and forwards are ignored
+ * too. Commands are not sent to the agent (#36 handles them), nor are button presses (#37).
+ *
+ * <p>Updates are processed one at a time on the consumer's single thread, so a chat never has two questions running
+ * at once (the agent does not serialize runs itself). Message text is never logged.
+ */
+public class MailAgentBot extends DefaultLongPollingUpdateConsumer {
+
+    private static final Logger log = LoggerFactory.getLogger(MailAgentBot.class);
+
+    static final String TEXT_ONLY = "Solo entiendo mensajes de texto.";
+    static final String UNKNOWN_COMMAND = "Ese comando todavía no está disponible.";
+
+    private final AskAgent agent;
+    private final TelegramClient telegram;
+    private final ReplyRenderer renderer;
+    private final Set<Long> allowedChatIds;
+
+    public MailAgentBot(AskAgent agent, TelegramClient telegram, ReplyRenderer renderer, Set<Long> allowedChatIds) {
+        this.agent = Objects.requireNonNull(agent, "agent");
+        this.telegram = Objects.requireNonNull(telegram, "telegram");
+        this.renderer = Objects.requireNonNull(renderer, "renderer");
+        this.allowedChatIds = Set.copyOf(allowedChatIds);
+        if (this.allowedChatIds.isEmpty()) {
+            throw new IllegalArgumentException("at least one allowed chat id is required");
+        }
+    }
+
+    @Override
+    public void consume(Update update) {
+        try {
+            handle(update);
+        } catch (RuntimeException e) {
+            // Keep the polling thread alive; the cause may carry message content, so only its type is logged.
+            log.error("Unexpected error handling update {}: {}", update.getUpdateId(), e.getClass().getName());
+        }
+    }
+
+    private void handle(Update update) {
+        if (!update.hasMessage()) {
+            log.debug("Ignored update {} without a message", update.getUpdateId());
+            return;
+        }
+        Message message = update.getMessage();
+        long chatId = message.getChatId();
+        if (!allowedChatIds.contains(chatId)) {
+            log.info("Ignored update {} from chat {}: not in the allowlist", update.getUpdateId(), chatId);
+            return;
+        }
+        boolean writtenByTheChatOwner = Boolean.TRUE.equals(message.getChat().isUserChat())
+                && message.getFrom() != null && message.getFrom().getId() == chatId;
+        if (!writtenByTheChatOwner || message.getForwardOrigin() != null) {
+            log.info("Ignored update {}: not a private message written in the chat", update.getUpdateId());
+            return;
+        }
+        if (!message.hasText() || message.getText().isBlank()) {
+            send(renderer.plain(chatId, TEXT_ONLY));
+            return;
+        }
+        String text = message.getText().strip();
+        if (text.startsWith("/")) {
+            send(renderer.plain(chatId, UNKNOWN_COMMAND));
+            return;
+        }
+        AgentReply reply;
+        try {
+            reply = agent.ask(chatId, text);
+        } catch (RuntimeException e) {
+            // AskAgent should not throw; if it does, the user still hears back. Only the type is logged.
+            log.error("Agent failed for update {}: {}", update.getUpdateId(), e.getClass().getName());
+            reply = AgentReply.failed();
+        }
+        renderer.render(chatId, reply).forEach(this::send);
+    }
+
+    private void send(SendMessage message) {
+        try {
+            telegram.execute(message);
+        } catch (TelegramApiException e) {
+            // The API error may echo the text; log only what identifies the failure.
+            log.warn("Could not send a message to chat {}: {}", message.getChatId(), e.getClass().getSimpleName());
+        }
+    }
+}

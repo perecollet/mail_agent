@@ -63,7 +63,12 @@ dev.perecollet.mailagent
 │   └── MailConfig                     PrivacyPolicy (from mailagent.privacy), ImportancePolicy,
 │                                      JdbcEmailQueryRepository (own addresses = every account's addresses)
 │                                      and MailQueryService
-│   └── AgentToolConfig                ToolRegistry over MailQueryService, account ids from mailagent.accounts
+│   ├── AgentToolConfig                ToolRegistry over MailQueryService, account ids from mailagent.accounts
+│   ├── AgentConfig, AgentProperties   mailagent.agent.*: AnthropicLlmClient, CostCalculator and the AskAgent use
+│   │                                  case (AgentService)
+│   └── TelegramConfig,                mailagent.telegram.*: the bot, only when mailagent.telegram.enabled (tests
+│       TelegramProperties             turn it off); built through TelegramBotRunner.create, so config never
+│                                      touches TelegramBots types
 │
 ├── mail/                              read side: queries over the indexed mailbox
 │   ├── domain/
@@ -126,10 +131,12 @@ dev.perecollet.mailagent
 │
 └── telegram/                          user interface
     ├── application/port/out/  AttachmentDownloader   (implemented by sync.adapter.out.imap: the only out port used across contexts)
-    └── adapter/in/
-        ├── MailAgentBot               long polling, chat ID allowlist
-        ├── CommandHandler             /reset, /coste, /estado, /help
-        ├── CallbackHandler            "view email" and "download attachment" buttons
+    └── adapter/in/bot/
+        ├── MailAgentBot               long polling consumer, chat ID allowlist, calls AskAgent
+        ├── TelegramBotRunner          SmartLifecycle: registers the bot on start, stops polling on shutdown
+        ├── TelegramBotSettings        token (hidden in toString) and allowlist
+        ├── CommandHandler             /reset, /coste, /estado, /help                     (#36)
+        ├── CallbackHandler            "view email" and "download attachment" buttons     (#37)
         └── ReplyRenderer              plain text, no link previews, buttons
 ```
 
@@ -642,7 +649,21 @@ question → check daily budget
 - **Dedicated bot**, created with @BotFather. A token can only be consumed by one long-polling client, so the
   existing n8n bot is not reused.
 - **Allowlist:** updates from chat IDs outside `mailagent.telegram.allowed-chat-ids` are ignored silently and
-  logged. Group messages and forwards are ignored as well.
+  logged (chat id only, never the text). Group messages, forwards and messages whose sender is not the chat
+  owner are ignored as well; only private text
+  messages reach the agent, through `AskAgent`. Other messages from an allowed chat get a short notice. Commands
+  (text starting with `/`) never reach the agent; until `CommandHandler` (#36) they get a "not available" notice.
+- **One question at a time:** `MailAgentBot` extends TelegramBots' `DefaultLongPollingUpdateConsumer`, which
+  processes updates on one thread, so two runs never overlap (the agent does not serialize runs itself). An
+  unexpected error is logged by type only and the thread keeps polling.
+- **Replies:** `ReplyRenderer` words `BUDGET_EXCEEDED` and `FAILED` itself, appends a "partial answer" note to a
+  `MAX_ITERATIONS` answer and splits text longer than Telegram's 4,096 characters, at a line break when possible;
+  the buttons go on the last message (at most 100, Telegram's limit), two per row.
+- **Lifecycle:** the bot starts polling when the context is ready and stops on shutdown. Registration only builds
+  the polling session (no network call); later polling errors are retried by TelegramBots with backoff, so an
+  unreachable Telegram does not stop the synchronizer. A question still running at shutdown may lose its answer. With
+  `mailagent.telegram.enabled=false` no bot is created; the test configuration sets it, so tests never call
+  Telegram.
 - **References:** `ReplyReferences` replaces each `[[mail:ID]]` / `[[att:ID]]` with a numbered reference and an
   inline button (`callback_data` such as `m:812` or `a:3301`, within the 64-byte limit). Only ids returned by a
   tool in the same run are accepted, so the model cannot make references up. Each id is checked against its own
@@ -654,8 +675,8 @@ question → check daily budget
 - **"Download attachment" button:** `AttachmentDownloader` opens the folder read-only, checks UIDVALIDITY is
   unchanged, fetches the MIME part with `BODY.PEEK` and sends it with `sendDocument` (50 MB limit). If the email
   is no longer on the server it answers "no longer available". The model is never involved.
-- **Output:** plain text with link previews disabled on every message, which closes the exfiltration channel of
-  link previews.
+- **Output:** plain text (no `parse_mode`) with link previews disabled (`link_preview_options.is_disabled`) on
+  every message, which closes the exfiltration channel of link previews.
 - **Commands:** `/reset` (new conversation), `/coste` (today's and this month's spend), `/estado` (last sync per
   folder and errors), `/help`.
 
@@ -720,15 +741,23 @@ MAILAGENT_PRIVACY_EXCLUDED_ADDRESSES=someone@lawyer.example
 
 ```
 # Phase 3 · privacy and agent
-ANTHROPIC_API_KEY=...
-MAILAGENT_AGENT_MODEL=claude-haiku-4-5
+ANTHROPIC_API_KEY=...                       # required
+MAILAGENT_AGENT_MODEL=claude-haiku-4-5      # must have prices under mailagent.agent.pricing
 MAILAGENT_AGENT_MAX_ITERATIONS=6
 MAILAGENT_AGENT_DAILY_BUDGET_USD=1.00
 
 # Phase 4 · Telegram
-TELEGRAM_BOT_TOKEN=...
-MAILAGENT_TELEGRAM_ALLOWED_CHAT_IDS=123456789
+TELEGRAM_BOT_TOKEN=...                      # required while the bot is enabled
+MAILAGENT_TELEGRAM_ALLOWED_CHAT_IDS=123456789   # comma-separated; required while the bot is enabled
+# MAILAGENT_TELEGRAM_ENABLED=true
 ```
+
+**Agent** (`mailagent.agent.*`, `AgentProperties`): `model`, `max-tokens` (1024), `max-iterations` (6),
+`history-turns` (6), `daily-budget-usd` (1.00), `pricing.<model>.{input,output,cache-read,cache-write}-per-million`
+(USD; `claude-haiku-4-5` in `application.yaml`) and `anthropic.{api-key,base-url,timeout,max-retries}`. Startup
+fails if the configured model has no prices or `ANTHROPIC_API_KEY` is missing (the agent is always wired, even with
+the bot disabled). **Telegram** (`mailagent.telegram.*`, `TelegramProperties`):
+`enabled` (true), `bot-token`, `allowed-chat-ids`. Both records hide their secret in `toString()`.
 
 All properties are bound to `@ConfigurationProperties` records with Bean Validation, so a missing password or an
 empty account list fails at startup. Each phase adds its own record (e.g. `mailagent.agent`, `mailagent.telegram`).
