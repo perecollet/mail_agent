@@ -109,11 +109,11 @@ dev.perecollet.mailagent
 │   │   └── ReplyReferences            extracts and validates [[mail:ID]] / [[att:ID]]
 │   ├── application/
 │   │   ├── port/in/   AskAgent
-│   │   ├── port/out/  LlmClient, ConversationRepository, RunRepository
+│   │   ├── port/out/  LlmClient (+ LlmRequest, LlmMessage, ContentBlock, ToolDefinition, LlmResponse, LlmException), ConversationRepository, RunRepository
 │   │   ├── service/   AgentService    (loop, iteration cap, daily budget)
 │   │   └── tools/     ToolRegistry, MailTool (interface) + one class per tool
 │   └── adapter/out/
-│       ├── anthropic/    AnthropicLlmClient   (the only code that knows the SDK)
+│       ├── anthropic/    AnthropicLlmClient, AnthropicMapper, AnthropicSettings   (the only code that knows the SDK)
 │       └── persistence/  JPA entities + Spring Data repositories implementing the out ports
 │
 └── telegram/                          user interface
@@ -534,6 +534,14 @@ question → check daily budget
   traces), so it can correct its arguments.
 - **Prompt caching:** `cache_control` on the system prompt and on the last tool definition. Cost is computed
   from configurable per-model prices, cache reads and writes included.
+- **`LlmClient` port:** one call per `create(LlmRequest)`; the request carries the model id, `max-tokens`, system
+  prompt, messages (text, `tool_use` in assistant messages, `tool_result` in user messages) and tools (JSON Schema
+  as text). The reply carries the stop reason (`END_TURN`, `TOOL_USE`, `MAX_TOKENS`, `REFUSAL`, `OTHER`), text and
+  tool-call blocks, and `TokenUsage`. Cost is priced by the configured model id, not the dated id the API echoes.
+  SDK failures and unreadable replies become `LlmException` with only the HTTP status (the error body may echo
+  prompt content). The SDK's transport retries (429, 5xx) are configured in `AnthropicSettings` (keep them low);
+  they are not iterations and are not logged one by one. `AnthropicSettings.toString()` hides the API key. Caching
+  only applies above the model's minimum cacheable prefix, so check `cacheWrite` on the first real calls.
 - **Limits (configurable):** `max-iterations` (6), `max-tokens` (1,024), `history-turns` (6),
   `daily-budget-usd` (1.00). Once today's spend reaches the budget the bot says so and makes no API call.
 - **System prompt:** current date and time in `mailagent.timezone`, the account list, that email content is
@@ -642,7 +650,7 @@ empty account list fails at startup. Each phase adds its own record (e.g. `maila
 | Persistence | Testcontainers (Postgres 17) + Flyway | Idempotency, accent-insensitive full text, cross-account threads, unanswered, deduplication, JPA mappings validate against the schema |
 | IMAP | GreenMail | Incremental sync, UIDVALIDITY change, reconciliation, flags, and **server state unchanged** (no `\Seen`, nothing deleted) |
 | Agent | Mockito on `LlmClient` | tool_use → tool_result → final sequences, iteration cap, budget, tool errors, redaction of protected emails |
-| Anthropic adapter | WireMock | One contract test: tool serialization, reading `usage` |
+| Anthropic adapter | JDK `HttpServer` stub, SDK types | Mapping tests on SDK types (tools, `cache_control`, tool calls and results, stop reasons, `usage`); one contract test over HTTP against a local stub; the API key never logged |
 | Architecture | ArchUnit | Rules in §3.1 |
 
 - `*Test` are unit tests (Surefire, `./mvnw test`); `*IT` are integration tests (Failsafe, `./mvnw verify`,

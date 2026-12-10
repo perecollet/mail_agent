@@ -20,6 +20,7 @@
 		<pdfbox.version>3.0.7</pdfbox.version>
 		<greenmail.version>2.1.14</greenmail.version>
 		<archunit.version>1.5.0</archunit.version>
+		<anthropic-java.version>3.16.0</anthropic-java.version>
 	</properties>
 
 	<dependencies>
@@ -69,6 +70,11 @@
 			<groupId>org.apache.pdfbox</groupId>
 			<artifactId>pdfbox</artifactId>
 			<version>${pdfbox.version}</version>
+		</dependency>
+		<dependency>
+			<groupId>com.anthropic</groupId>
+			<artifactId>anthropic-java</artifactId>
+			<version>${anthropic-java.version}</version>
 		</dependency>
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
