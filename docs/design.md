@@ -64,13 +64,15 @@ dev.perecollet.mailagent
 │
 ├── mail/                              read side: queries over the indexed mailbox
 │   ├── domain/
-│   │   ├── EmailSummary, EmailDetail, AttachmentRef, ThreadView, DayDigest   (read projections)
+│   │   ├── EmailView (sealed): EmailSummary, EmailDetail, ProtectedEmail      (read projections)
+│   │   ├── AttachmentRef, ThreadView, UnansweredItem, DayDigest, Direction
+│   │   ├── SearchCriteria, UnansweredCriteria, DayDigestCriteria, QueryLimits (validated tool input)
 │   │   ├── PrivacyPolicy, Participants        is an email protected? → decides redaction (D6)
 │   │   └── ImportancePolicy, ImportanceSignals non-AI importance heuristic (D7)
 │   ├── application/
 │   │   ├── port/in/   SearchEmails, GetEmail, GetThread, FindUnanswered, GetDayDigest
-│   │   ├── port/out/  EmailQueryRepository
-│   │   └── service/   MailQueryService
+│   │   ├── port/out/  EmailQueryRepository, EmailRow, AttachmentRow
+│   │   └── service/   MailQueryService (its bean is registered in MailConfig with the repository, #25)
 │   └── adapter/out/persistence/
 │       └── JdbcEmailQueryRepository
 │
@@ -168,7 +170,9 @@ fixtures that violate them, so a new rule gets a violating fixture there too.
 block the others: each folder runs in its own `try` and records a `FAILED` row in `sync_run`.
 
 **D2. Lightweight CQRS.** `sync` writes and `mail` reads the same tables. An email index has no rich domain
-model; read projections (`EmailSummary`, `ThreadView`…) are immutable records.
+model; read projections (`EmailSummary`, `ThreadView`…) are immutable records. An email in a result is an
+`EmailView`, a sealed interface whose implementations are `EmailSummary`, `EmailDetail` and `ProtectedEmail`, so
+every consumer must handle the redacted case.
 
 **D3. Mixed persistence.**
 - **Mail index (`sync`, `mail`) → `JdbcClient`.** Its core is Postgres-specific SQL: `ON CONFLICT DO NOTHING`,
@@ -194,7 +198,12 @@ A domain entry that still contains `@`, or an address entry without `@`, fails s
 list, never the entry), so a typo never silently protects nothing.
 An `INBOUND` email is protected by its sender only (a protected `Cc` does not protect it); an `OUTBOUND` email
 is protected by any protected `To` or `Cc` recipient. An email without a sender is not protected. A protected
-email is returned in the redacted form of §7.1.
+email is returned in the redacted form of §7.1. `MailQueryService` decides it per email, in every result,
+through one method (`get_email` uses the same check and then does not even read the attachments). Filters run
+in the database before redaction, so a protected email that matches a search reveals only that a matching email
+exists (id, date, account). Residual risk: the content filters (`from`, `to`, `subject`, `text`) are chosen by the
+model, so repeated queries could use a protected email as an oracle and learn whether it matches a given term.
+Excluding protected rows from content filters in SQL is planned: see #67.
 
 **D7. Importance computed at query time.** `ImportancePolicy` combines signals stored at ingestion
 (`has_list_unsubscribe`, `is_provider_important`, direct recipient) with "known correspondent" (someone the
@@ -426,6 +435,16 @@ Descriptions are in English; the reply language is set by the system prompt.
 Dates are calendar dates (`YYYY-MM-DD`) in the user's timezone, both bounds inclusive. `get_day_digest` does not
 summarize: it returns compact material and the model writes the summary.
 
+- An email's `date` is `received_at` in `mailagent.timezone` (the clock's zone).
+- `limit` and `max_important` are 1–25, default 10; out-of-range values are rejected, not clamped.
+- `get_thread` asks for 21 rows and returns at most 20 with `truncated: true` when there were more; each message
+  is redacted on its own, so a thread can mix summaries and protected emails.
+- `find_unanswered` reports whole days waiting (floored, never negative), measured from the clock.
+- `get_day_digest` counts every email in its totals, protected ones included. Important emails (D7) are listed up
+  to `max_important`, most recent first, keeping the most recent ones (the total counts all of them). Other received emails are grouped by sender address,
+  case-insensitively, most frequent first. Protected emails are never grouped by sender nor rated for importance:
+  they are listed by id only, as in §7.1.
+
 ### 7.1 Result format
 
 Compact JSON; dates in local time with offset. Text written by third parties is always in string values, never
@@ -491,6 +510,7 @@ an injection could achieve:
 |---|---|
 | Changing or sending mail | No write operation exists: read-only IMAP, no mail-sending dependency, no writing tool, ArchUnit rule |
 | Leaking sensitive email to the API | Protected senders: content, sender and subject never reach the model |
+| Probing protected email through search filters | Residual: filters run before redaction, so repeated queries can learn whether a protected email matches a term (D6); SQL-side exclusion is tracked in #67 |
 | Exfiltration through a crafted URL | Plain-text replies, link previews disabled |
 | Invented references or files | Only ids returned by a tool in the same run become buttons; attachments are sent by the bot |
 | Injection persisting across questions | History stores text turns only (D8) |
