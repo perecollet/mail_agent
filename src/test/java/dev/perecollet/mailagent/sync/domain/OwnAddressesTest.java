@@ -10,16 +10,17 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class OwnAddressesTest {
 
-    private final OwnAddresses own = new OwnAddresses(List.of("pere@gmail.com", "pere@icloud.com"));
+    private final OwnAddresses own = new OwnAddresses(List.of("owner@mail.example", "owner@other.example"));
 
     @ParameterizedTest
-    @ValueSource(strings = {"pere@gmail.com", "Pere@Gmail.com", "  pere@icloud.com  ", "PERE@ICLOUD.COM"})
+    @ValueSource(strings = {
+            "owner@mail.example", "Owner@Mail.Example", "  owner@other.example  ", "OWNER@OTHER.EXAMPLE"})
     void recognizesOwnAddressesRegardlessOfCaseAndSpaces(String address) {
         assertThat(own.contains(address)).isTrue();
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"ana@gmail.com", "pere@gmail.co", "pere", ""})
+    @ValueSource(strings = {"someone@mail.example", "owner@mail.example.invalid", "wner@mail.example", "owner", ""})
     void rejectsAddressesThatAreNotOwn(String address) {
         assertThat(own.contains(address)).isFalse();
     }
@@ -31,14 +32,14 @@ class OwnAddressesTest {
 
     @Test
     void normalizesTheConfiguredAddressesToo() {
-        OwnAddresses configuredInUpperCase = new OwnAddresses(List.of("  Pere@Gmail.COM "));
+        OwnAddresses configuredInUpperCase = new OwnAddresses(List.of("  Owner@Mail.EXAMPLE "));
 
-        assertThat(configuredInUpperCase.contains("pere@gmail.com")).isTrue();
+        assertThat(configuredInUpperCase.contains("owner@mail.example")).isTrue();
     }
 
     @Test
     void ignoresBlankConfiguredAddresses() {
-        OwnAddresses withBlank = new OwnAddresses(List.of("pere@gmail.com", "   "));
+        OwnAddresses withBlank = new OwnAddresses(List.of("owner@mail.example", "   "));
 
         assertThat(withBlank.contains("")).isFalse();
         assertThat(withBlank.contains("   ")).isFalse();
@@ -46,16 +47,16 @@ class OwnAddressesTest {
 
     @Test
     void isNotAffectedByLaterChangesToTheSourceList() {
-        List<String> source = new ArrayList<>(List.of("pere@gmail.com"));
+        List<String> source = new ArrayList<>(List.of("owner@mail.example"));
         OwnAddresses copy = new OwnAddresses(source);
 
-        source.add("intruder@evil.com");
+        source.add("intruder@elsewhere.invalid");
 
-        assertThat(copy.contains("intruder@evil.com")).isFalse();
+        assertThat(copy.contains("intruder@elsewhere.invalid")).isFalse();
     }
 
     @Test
     void doesNotPrintTheAddresses() {
-        assertThat(own.toString()).doesNotContain("pere").contains("count=2");
+        assertThat(own.toString()).doesNotContain("owner").contains("count=2");
     }
 }
