@@ -381,6 +381,9 @@ current UIDVALIDITY that are not on the server get `deleted_at`. Each folder is 
 - **MIME parsing (`MimeParser`, IMAP adapter):**
   - Bodies are the first `text/plain` and `text/html` parts that are not attachments (no `attachment`
     disposition, no file name), searching nested `multipart/*`. `message/rfc822` parts are attachments.
+    Further body parts of the same type that are siblings of the first one inside the same `multipart/mixed`
+    are appended to it, separated by a newline: Apple Mail splits a body around inline images that way
+    (`text/plain`, `image/*`, `text/plain`). A `multipart/alternative` still gives one part per type.
     Bodies are decoded with the declared charset; with none or an unknown one, UTF-8, then ISO-8859-1. At most
     5 MiB of each text body is read (`MimeParser.MAX_BODY_BYTES`); normalization truncates much earlier.
   - Parts nested deeper than 20 multipart levels (`MimeParser.MAX_DEPTH`) are ignored, so a hostile MIME tree
