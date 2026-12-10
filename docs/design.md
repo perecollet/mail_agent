@@ -76,9 +76,10 @@ dev.perecollet.mailagent
 │   │   ├── port/out/  EmailQueryRepository, EmailRow, AttachmentRow
 │   │   └── service/   MailQueryService
 │   └── adapter/out/persistence/
-│       └── JdbcEmailQueryRepository, EmailSql (shared columns, signals, D5 dedup), SearchSql, ThreadSql;
-│           findUnanswered (#27) and findDay (#28) throw UnsupportedOperationException until implemented,
-│           while the MailQueryService bean is live (nothing calls them yet)
+│       └── JdbcEmailQueryRepository, EmailSql (shared columns, signals, D5 dedup), SqlFilters (shared
+│           account/to/date filters), SearchSql, ThreadSql, UnansweredSql; findDay (#28) throws
+│           UnsupportedOperationException until implemented, while the MailQueryService bean is live
+│           (nothing calls it yet)
 │
 ├── sync/                              IMAP → Postgres ingestion (no AI)
 │   ├── domain/
@@ -439,8 +440,16 @@ An applied migration is never edited: every change is a new `V<n>__<description>
     `references_ids` still link the chain.
 - **`get_email`:** a deleted email is unknown. Attachments: non-inline parts of a live email, any extraction
   status, in ingestion order; a missing name becomes `(unnamed)`, a missing size 0.
-- **Unanswered:** `OUTBOUND` emails with no later `INBOUND` email referencing them in `in_reply_to` or
-  `references_ids`.
+- **Unanswered** (`UnansweredSql`): live `OUTBOUND` emails that have a Message-ID (without one a reply cannot
+  be detected, so they are left out rather than always reported), have at least one `To`/`Cc` recipient who is
+  not the user (notes to self are not "unanswered"), and have no live `INBOUND` email received after them, in
+  any account, naming their Message-ID in `in_reply_to` or `references_ids`. The reply check is two separate
+  `NOT EXISTS` so each uses its index (`ix_email_in_reply_to`, GIN `ix_email_references`). A later `OUTBOUND`
+  follow-up by the user is not a reply. Deduplicated (D5), newest first, limited; same `account`, `to` and date
+  filters as search (`SqlFilters`). `min_age_hours` keeps emails with `received_at <= now − min_age_hours`,
+  computed in Java from the clock. Known limitations: an auto-reply or bounce that references the sent
+  Message-ID counts as a reply; a reply without `In-Reply-To`/`References` is not detected, so the email stays
+  "unanswered".
 - **Search** (`SearchSql`): one constant SQL fragment per given filter, user text only as bind parameters.
   Filter first, then deduplicate (D5) with `DISTINCT ON (message_id, CASE WHEN message_id IS NULL THEN id END)`
   ordered by `id` (the first copy ingested wins; rows without Message-ID never collapse; an `account` filter
@@ -483,7 +492,8 @@ summarize: it returns compact material and the model writes the summary.
   email and the most recent others, 20 in all, oldest first. If the requested email is protected, the thread is
   that email alone (D6). Otherwise each message is redacted on its own, so a thread can mix summaries and
   protected emails.
-- `find_unanswered` reports whole days waiting (floored, never negative), measured from the clock.
+- `find_unanswered` reports whole days waiting (floored, never negative), measured from the clock. `to` works as
+  in `search_emails` (`To` only); `min_age_hours` leaves out emails sent less than that many hours ago.
 - `get_day_digest` counts every email in its totals, protected ones included. Important emails (D7) are listed up
   to `max_important`, most recent first, keeping the most recent ones (the total counts all of them). Other received emails are grouped by sender address,
   case-insensitively, most frequent first. Protected emails are never grouped by sender nor rated for importance:

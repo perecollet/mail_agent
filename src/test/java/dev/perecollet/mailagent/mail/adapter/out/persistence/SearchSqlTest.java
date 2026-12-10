@@ -22,9 +22,9 @@ class SearchSqlTest {
     void withoutFiltersOnlyDeletedRowsAreExcluded() {
         SearchSql query = SearchSql.of(criteria(null, null, null, null, null, null, false, false), MADRID, OWN);
 
-        assertThat(where(query)).isEqualTo(SearchSql.NOT_DELETED);
-        assertThat(where(query)).doesNotContain(SearchSql.ACCOUNT, SearchSql.DIRECTION, SearchSql.FROM, SearchSql.SUBJECT,
-                        SearchSql.TEXT, SearchSql.TO_EXACT, SearchSql.TO_FRAGMENT, SearchSql.SINCE, SearchSql.UNTIL,
+        assertThat(where(query)).isEqualTo(SqlFilters.NOT_DELETED);
+        assertThat(where(query)).doesNotContain(SqlFilters.ACCOUNT, SearchSql.DIRECTION, SearchSql.FROM, SearchSql.SUBJECT,
+                        SearchSql.TEXT, SqlFilters.TO_EXACT, SqlFilters.TO_FRAGMENT, SqlFilters.SINCE, SqlFilters.UNTIL,
                         SearchSql.UNREAD, SearchSql.HAS_ATTACHMENTS);
         assertThat(query.params()).containsOnlyKeys("own", "limit").containsEntry("limit", 10);
     }
@@ -45,8 +45,8 @@ class SearchSqlTest {
         SearchSql query = SearchSql.of(new SearchCriteria("gmail", "ana", "me@example.com", "invoice", "power",
                 Direction.INBOUND, LocalDate.of(2026, 3, 1), LocalDate.of(2026, 3, 1), true, true, 5), MADRID, OWN);
 
-        assertThat(query.sql()).contains(SearchSql.ACCOUNT, SearchSql.DIRECTION, SearchSql.FROM, SearchSql.SUBJECT,
-                SearchSql.TEXT, SearchSql.TO_EXACT, SearchSql.SINCE, SearchSql.UNTIL, SearchSql.UNREAD,
+        assertThat(query.sql()).contains(SqlFilters.ACCOUNT, SearchSql.DIRECTION, SearchSql.FROM, SearchSql.SUBJECT,
+                SearchSql.TEXT, SqlFilters.TO_EXACT, SqlFilters.SINCE, SqlFilters.UNTIL, SearchSql.UNREAD,
                 SearchSql.HAS_ATTACHMENTS);
         assertThat(query.params())
                 .containsEntry("direction", "INBOUND")
@@ -73,7 +73,7 @@ class SearchSqlTest {
             "plain     | %plain%",
     })
     void likeWildcardsAreTakenLiterally(String value, String expected) {
-        assertThat(SearchSql.containsPattern(value)).isEqualTo(expected);
+        assertThat(SqlFilters.containsPattern(value)).isEqualTo(expected);
     }
 
     @ParameterizedTest
@@ -88,7 +88,7 @@ class SearchSqlTest {
             "@,              false",
     })
     void aWholeAddressIsMatchedExactlyAndAnythingElseAsAFragment(String value, boolean address) {
-        assertThat(SearchSql.isAddress(value)).isEqualTo(address);
+        assertThat(SqlFilters.isAddress(value)).isEqualTo(address);
     }
 
     @Test
@@ -96,7 +96,7 @@ class SearchSqlTest {
         SearchSql query = SearchSql.of(criteria(null, null, "Me@Example.COM", null, null, null, false, false),
                 MADRID, OWN);
 
-        assertThat(query.sql()).contains(SearchSql.TO_EXACT).doesNotContain(SearchSql.TO_FRAGMENT);
+        assertThat(query.sql()).contains(SqlFilters.TO_EXACT).doesNotContain(SqlFilters.TO_FRAGMENT);
         assertThat(query.params()).containsEntry("toExact", "me@example.com");
     }
 
