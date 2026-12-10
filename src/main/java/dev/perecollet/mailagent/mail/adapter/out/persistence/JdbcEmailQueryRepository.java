@@ -117,7 +117,8 @@ public class JdbcEmailQueryRepository implements EmailQueryRepository {
 
     @Override
     public List<EmailRow> findUnanswered(UnansweredCriteria criteria, ZoneId zone, Instant now) {
-        throw new UnsupportedOperationException("findUnanswered: not implemented yet (#27)");
+        UnansweredSql query = UnansweredSql.of(criteria, zone, now, ownAddresses);
+        return jdbc.sql(query.sql()).params(query.params()).query(JdbcEmailQueryRepository::mapRow).list();
     }
 
     @Override
