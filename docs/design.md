@@ -63,6 +63,7 @@ dev.perecollet.mailagent
 │   └── MailConfig                     PrivacyPolicy (from mailagent.privacy), ImportancePolicy,
 │                                      JdbcEmailQueryRepository (own addresses = every account's addresses)
 │                                      and MailQueryService
+│   └── AgentToolConfig                ToolRegistry over MailQueryService, account ids from mailagent.accounts
 │
 ├── mail/                              read side: queries over the indexed mailbox
 │   ├── domain/
@@ -111,7 +112,9 @@ dev.perecollet.mailagent
 │   │   ├── port/in/   AskAgent
 │   │   ├── port/out/  LlmClient, ConversationRepository, RunRepository
 │   │   ├── service/   AgentService    (loop, iteration cap, daily budget)
-│   │   └── tools/     ToolRegistry, MailTool (interface) + one class per tool
+│   │   └── tools/     ToolRegistry, MailTool (interface), MailTools (the full set, in order) and one class
+│   │                  per tool; SchemaValidator, ToolArguments, ToolDefinition, ToolResult, ToolException,
+│   │                  EmailJson (§7.1)
 │   └── adapter/out/
 │       ├── anthropic/    AnthropicLlmClient   (the only code that knows the SDK)
 │       └── persistence/  JPA entities + Spring Data repositories implementing the out ports
@@ -474,6 +477,19 @@ Definitions live in `src/main/resources/agent/tools/*.json` (API format: `name`,
 `account` parameter. A test checks that every JSON has a `MailTool` implementation and vice versa.
 Descriptions are in English; the reply language is set by the system prompt.
 
+- **Schemas** use a small subset of JSON Schema, which `SchemaValidator` enforces: a flat `object` with
+  `additionalProperties: false` and `required`, and `string` / `integer` / `boolean` properties with `enum`,
+  `minimum`, `maximum` and `format: date`. A definition that uses anything else (or is missing, malformed or
+  named differently from its tool) fails startup, so no schema promises a constraint that is not enforced.
+- **Arguments** are validated against the schema before the tool runs (unknown arguments, wrong types, values out
+  of range or outside the `enum`, invalid dates); a JSON `null` counts as omitted. Defaults are applied by the
+  domain criteria, which also check cross-field rules (`since` not after `until`).
+- **Errors** return a `tool_result` with `is_error: true` (§8): invalid arguments and unknown ids get a short
+  message written by us that names the argument and the rule, never the value or email content; any other
+  failure is logged and the model gets a generic "the tool failed" message.
+- The application layer uses Jackson (`tools.jackson`) to read the definitions and build results; it is not one
+  of the technologies confined to adapters (§3.1).
+
 | Tool | Parameters | Returns |
 |---|---|---|
 | `search_emails` | `account?`, `from?`, `to?`, `subject?`, `text?`, `direction?`, `since?`, `until?`, `unread_only?`, `has_attachments?`, `limit` (1–25, default 10) | Summaries: id, account, direction, sender, up to 3 recipients, subject, local date, read, has attachments, 200-char snippet |
@@ -490,7 +506,8 @@ summarize: it returns compact material and the model writes the summary.
   name and address); `to` matches `To` only, not `Cc`: a whole address (`user@domain`) exactly (case-insensitive),
   anything else (`@bank.example`, `user@`, a name) as a fragment of any `To` address; `text` uses web-search
   syntax (`"exact phrase"`, `-term`, `or`) over subject, sender,
-  body and attachment text, accent-insensitive. All given filters must match.
+  body and attachment text, accent-insensitive. `has_attachments` true keeps only emails with attachments,
+  false only those without; omitted, both. At least one filter is required. All given filters must match.
 - `limit` and `max_important` are 1–25, default 10; out-of-range values are rejected, not clamped.
 - `get_thread` asks for 21 rows (the requested email plus the most recent others, oldest first); with 21 it drops
   the oldest row that is not the requested email and sets `truncated: true`, so the model sees the requested
@@ -507,8 +524,20 @@ summarize: it returns compact material and the model writes the summary.
 
 ### 7.1 Result format
 
-Compact JSON; dates in local time with offset. Text written by third parties is always in string values, never
-in keys. A protected email (D6) returns only the following (no sender, recipients, subject, body or attachment names):
+Compact JSON; dates in local time with offset, to the minute. Text written by third parties is always in string
+values, never in keys. Keys are snake_case and absent values are left out:
+
+- summary (`search_emails`, `get_thread`, `find_unanswered`, important emails of `get_day_digest`): `id`, `date`,
+  `account`, `direction` (`inbound`/`outbound`), `from`, `recipients`, `subject`, `read`, `has_attachments`,
+  `snippet`; `find_unanswered` adds `days_waiting`;
+- `get_email`: `id`, `date`, `account`, `direction`, `from`, `to`, `cc`, `subject`, `read`, `body`,
+  `body_truncated` (only when true), `attachments` (`id`, `name`, `type`, `size`);
+- lists are wrapped: `{"emails": […]}`, `{"messages": […], "truncated": …}`, and `get_day_digest` returns
+  `date`, `totals` (`received`, `sent`, `important`, `protected`), `important`, `others` (`sender`, `count`) and
+  `protected`.
+
+A protected email (D6) returns only the following (no sender, recipients, subject, body or attachment names;
+`find_unanswered` adds `days_waiting`, which only restates the date):
 
 ```json
 {"id": 812, "date": "2026-09-30T10:12+02:00", "account": "gmail", "protected": true}

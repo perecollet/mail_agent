@@ -56,7 +56,7 @@ class JdbcEmailQueryRepositoryIT {
         LocalDate since;
         LocalDate until;
         boolean unreadOnly;
-        boolean hasAttachments;
+        Boolean hasAttachments;
         Integer limit;
 
         SearchCriteria build() {
@@ -378,6 +378,10 @@ class JdbcEmailQueryRepositoryIT {
 
         files.unreadOnly = true;
         assertThat(subjects(files)).containsExactly("unread with file");
+
+        Crit noFiles = crit();
+        noFiles.hasAttachments = false;
+        assertThat(subjects(noFiles)).containsExactlyInAnyOrder("unread plain", "read plain");
     }
 
     // --- 10. de-duplication (design D5) ----------------------------------------------------------------------

@@ -29,6 +29,7 @@ record SearchSql(String sql, Map<String, Object> params) {
     static final String DIRECTION = "e.direction = :direction";
     static final String UNREAD = "NOT e.is_seen";
     static final String HAS_ATTACHMENTS = "e.has_attachments";
+    static final String NO_ATTACHMENTS = "NOT e.has_attachments";
 
     static final int SNIPPET_SOURCE_CHARS = 500;
 
@@ -79,8 +80,8 @@ record SearchSql(String sql, Map<String, Object> params) {
         if (criteria.unreadOnly()) {
             filters.add(UNREAD);
         }
-        if (criteria.hasAttachments()) {
-            filters.add(HAS_ATTACHMENTS);
+        if (criteria.hasAttachments() != null) {
+            filters.add(criteria.hasAttachments() ? HAS_ATTACHMENTS : NO_ATTACHMENTS);
         }
         return filters;
     }

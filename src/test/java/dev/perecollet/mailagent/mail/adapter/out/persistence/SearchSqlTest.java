@@ -30,6 +30,14 @@ class SearchSqlTest {
     }
 
     @Test
+    void hasAttachmentsFalseKeepsOnlyEmailsWithoutAttachments() {
+        SearchSql query = SearchSql.of(new SearchCriteria(null, "ana", null, null, null, null, null, null, false,
+                false, null), MADRID, OWN);
+
+        assertThat(where(query)).contains(SearchSql.NO_ATTACHMENTS);
+    }
+
+    @Test
     void userTextTravelsOnlyAsParameters() {
         String hostile = "x'); DROP TABLE email; --";
         SearchSql query = SearchSql.of(
@@ -109,7 +117,8 @@ class SearchSqlTest {
 
     private static SearchCriteria criteria(String text, String from, String to, String subject, LocalDate since,
             LocalDate until, boolean unreadOnly, boolean hasAttachments) {
-        return new SearchCriteria(null, from, to, subject, text, null, since, until, unreadOnly, hasAttachments,
+        return new SearchCriteria(null, from, to, subject, text, null, since, until, unreadOnly,
+                hasAttachments ? Boolean.TRUE : null,
                 null);
     }
 }

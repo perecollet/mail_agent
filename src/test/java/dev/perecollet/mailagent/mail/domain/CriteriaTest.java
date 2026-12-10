@@ -12,7 +12,12 @@ class CriteriaTest {
 
     private static SearchCriteria search(String account, String from, Integer limit, LocalDate since,
             LocalDate until) {
-        return new SearchCriteria(account, from, null, null, null, null, since, until, false, false, limit);
+        return new SearchCriteria(account, from, null, null, null, null, since, until, false, null, limit);
+    }
+
+    @Test
+    void searchHasAttachmentsIsTriState() {
+        assertThat(search(null, null, null, null, null).hasAttachments()).isNull();
     }
 
     @Test

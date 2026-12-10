@@ -4,7 +4,8 @@ import java.time.LocalDate;
 
 /**
  * Filters of {@code search_emails} (design §7). Text filters are trimmed and blank ones become {@code null}
- * (no filter). Dates are calendar dates in the user's zone, both inclusive. {@code limit} defaults to
+ * (no filter). Dates are calendar dates in the user's zone, both inclusive. {@code hasAttachments}: {@code true}
+ * only with attachments, {@code false} only without, {@code null} either. {@code limit} defaults to
  * {@link QueryLimits#DEFAULT_LIMIT} and must be in {@code 1..}{@link QueryLimits#MAX_LIMIT}.
  */
 public record SearchCriteria(
@@ -17,7 +18,7 @@ public record SearchCriteria(
         LocalDate since,
         LocalDate until,
         boolean unreadOnly,
-        boolean hasAttachments,
+        Boolean hasAttachments,
         Integer limit) {
 
     public SearchCriteria {
