@@ -104,7 +104,7 @@ dev.perecollet.mailagent
 │
 ├── agent/                             tool-use loop
 │   ├── domain/
-│   │   ├── AgentRun, RunStatus, TokenUsage, CostCalculator
+│   │   ├── AgentRun, RunStatus, TokenUsage, CostCalculator, ModelPricing (USD per million tokens)
 │   │   ├── Conversation, Turn
 │   │   └── ReplyReferences            extracts and validates [[mail:ID]] / [[att:ID]]
 │   ├── application/
