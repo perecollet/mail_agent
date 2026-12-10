@@ -621,6 +621,7 @@ an injection could achieve:
 | Runaway cost | Iteration cap, `max-tokens`, daily budget, per-run audit |
 | Unauthorized access | Allowlisted chat IDs only; long polling; no published ports; other access through WireGuard |
 | Credential leaks | Secrets only in `.env` (git-ignored, `chmod 600`); records holding credentials override `toString()` |
+| Email content in logs or `sync_run` | PgJDBC `logServerErrorDetail=false`: a constraint violation never echoes the failing row (subject, body) in the exception message that is logged and stored in `sync_run.error_message` |
 
 ## 11. Configuration
 
