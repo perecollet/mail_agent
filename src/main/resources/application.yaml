@@ -51,3 +51,9 @@ mailagent:
     imap-timeout: PT30S
     max-body-chars: 100000
     max-attachment-size: 10MB
+
+  # Phase 3 · privacy: protected senders (design D6). Per-installation lists come from
+  # MAILAGENT_PRIVACY_EXCLUDED_DOMAINS / MAILAGENT_PRIVACY_EXCLUDED_ADDRESSES.
+  privacy:
+    excluded-domains: []
+    excluded-addresses: []
