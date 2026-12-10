@@ -7,6 +7,7 @@ import dev.perecollet.mailagent.sync.domain.MailAccount;
 import java.time.Duration;
 import java.util.List;
 import java.util.Properties;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -45,9 +46,49 @@ class AngusMailServerReaderTest {
                 .containsEntry(prefix + "connectiontimeout", "7000")
                 .containsEntry(prefix + "timeout", "7000")
                 .containsEntry(prefix + "writetimeout", "7000");
-        assertThat(properties.getProperty(prefix + "ssl.checkserveridentity"))
-                .isEqualTo(protocol.equals("imap") ? null : "true");
+        assertThat(properties).containsEntry(prefix + "ssl.checkserveridentity", "true");
         // mail.debug and mail.debug.auth* would print the IMAP dialogue, credentials included
         assertThat(properties.stringPropertyNames()).noneMatch(name -> name.contains("debug"));
+    }
+
+    @Test
+    void requiresStartTlsOnPlainImap() {
+        AngusMailServerReader reader =
+                new AngusMailServerReader(mock(MimeParser.class), new ImapSettings(Duration.ofSeconds(7)));
+
+        Properties properties = reader.properties(plainAccount(), "imap");
+
+        assertThat(properties)
+                .containsEntry("mail.imap.starttls.enable", "true")
+                .containsEntry("mail.imap.starttls.required", "true")
+                .containsEntry("mail.imap.ssl.checkserveridentity", "true");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"imaps", "gimaps"})
+    void doesNotSetStartTlsOnImplicitTls(String protocol) {
+        AngusMailServerReader reader =
+                new AngusMailServerReader(mock(MimeParser.class), new ImapSettings(Duration.ofSeconds(7)));
+
+        Properties properties = reader.properties(plainAccount(), protocol);
+
+        assertThat(properties.stringPropertyNames()).noneMatch(name -> name.contains("starttls"));
+    }
+
+    @Test
+    void testOnlySettingsAllowPlainImapWithoutStartTls() {
+        AngusMailServerReader reader = new AngusMailServerReader(
+                mock(MimeParser.class), ImapSettings.withoutStartTlsForTestsOnly(Duration.ofSeconds(7)));
+
+        Properties properties = reader.properties(plainAccount(), "imap");
+
+        assertThat(properties.stringPropertyNames())
+                .noneMatch(name -> name.contains("starttls") || name.contains("ssl"));
+    }
+
+    private static MailAccount plainAccount() {
+        return new MailAccount(
+                "test", "imap.example.com", 143, false, "me@example.com", "invented-password",
+                List.of("me@example.com"), List.of("INBOX"));
     }
 }

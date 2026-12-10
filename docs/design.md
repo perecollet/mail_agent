@@ -623,6 +623,7 @@ an injection could achieve:
 | Injection persisting across questions | History stores text turns only (D8) |
 | Runaway cost | Iteration cap, `max-tokens`, daily budget, per-run audit |
 | Unauthorized access | Allowlisted chat IDs only; long polling; no published ports; other access through WireGuard |
+| Credentials or mail in cleartext on the wire | Implicit TLS (`imaps`/`gimaps`) or, for `ssl=false` accounts, plain `imap` with STARTTLS required (`starttls.enable`, `starttls.required`); server identity is always checked. The only opt-out is a package-private, test-only `ImapSettings` factory for GreenMail, not a setting |
 | Credential leaks | Secrets only in `.env` (git-ignored, `chmod 600`); records holding credentials override `toString()` |
 | Email content in logs or `sync_run` | PgJDBC `logServerErrorDetail=false`: a constraint violation never echoes the failing row (subject, body) in the exception message that is logged and stored in `sync_run.error_message` |
 

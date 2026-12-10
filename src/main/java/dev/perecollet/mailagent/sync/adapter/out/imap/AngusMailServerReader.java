@@ -16,7 +16,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * Opens read-only IMAP sessions with Eclipse Angus Mail. Gmail accounts use the {@code gimaps} store, which exposes
- * Gmail labels ({@code \Important}); every other account uses {@code imaps} or {@code imap}.
+ * Gmail labels ({@code \Important}); every other account uses {@code imaps}, or plain {@code imap} with STARTTLS required.
  *
  * <p>Bodies are always fetched with {@code BODY.PEEK} ({@code peek=true}) and folders are only opened
  * {@code READ_ONLY} by {@link AngusMailboxSession}.
@@ -79,6 +79,12 @@ public class AngusMailServerReader implements MailServerReader {
         properties.setProperty(prefix + "writetimeout", timeout);
         properties.setProperty(prefix + "throwsearchexception", "true");
         if (!protocol.equals("imap")) {
+            properties.setProperty(prefix + "ssl.checkserveridentity", "true");
+        } else if (settings.requireStartTls()) {
+            // Without these, a server that does not offer STARTTLS (or a stripped capability) would get the
+            // password and the mail in cleartext.
+            properties.setProperty(prefix + "starttls.enable", "true");
+            properties.setProperty(prefix + "starttls.required", "true");
             properties.setProperty(prefix + "ssl.checkserveridentity", "true");
         }
         return properties;
