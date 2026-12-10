@@ -77,9 +77,7 @@ dev.perecollet.mailagent
 │   │   └── service/   MailQueryService
 │   └── adapter/out/persistence/
 │       └── JdbcEmailQueryRepository, EmailSql (shared columns, signals, D5 dedup), SqlFilters (shared
-│           account/to/date filters), SearchSql, ThreadSql, UnansweredSql; findDay (#28) throws
-│           UnsupportedOperationException until implemented, while the MailQueryService bean is live
-│           (nothing calls it yet)
+│           account/to/date filters), SearchSql, ThreadSql, UnansweredSql, DaySql
 │
 ├── sync/                              IMAP → Postgres ingestion (no AI)
 │   ├── domain/
@@ -436,8 +434,8 @@ An applied migration is never edited: every change is a new `V<n>__<description>
     (from/To/Cc) who is not the user. No index serves `lower(subject_normalized)`, so this is a scan; acceptable
     at this size.
   - Both deduplicate (D5) preferring the seed's own copy and return, oldest first, the seed (always) plus the
-    newest other messages, `max` rows in all. A deleted seed gives no thread; deleted emails are never members, but their headers in other emails'
-    `references_ids` still link the chain.
+    newest other messages, `max` rows in all. A deleted seed gives no thread; deleted emails are never members,
+    but their headers in other emails' `references_ids` still link the chain.
 - **`get_email`:** a deleted email is unknown. Attachments: non-inline parts of a live email, any extraction
   status, in ingestion order; a missing name becomes `(unnamed)`, a missing size 0.
 - **Unanswered** (`UnansweredSql`): live `OUTBOUND` emails that have a Message-ID (without one a reply cannot
@@ -450,6 +448,13 @@ An applied migration is never edited: every change is a new `V<n>__<description>
   computed in Java from the clock. Known limitations: an auto-reply or bounce that references the sent
   Message-ID counts as a reply; a reply without `In-Reply-To`/`References` is not detected, so the email stays
   "unanswered".
+- **Day digest** (`DaySql`): every live email whose `received_at` falls in the local day (`[start of day, start of
+  the next day)` in the user's zone, so 23- and 25-hour days are covered), both directions, optionally one
+  account, deduplicated (D5: a self-sent email or one in two accounts counts once), newest first, with the D7
+  signals. Sent and received copies of the same message (e.g. sent from account A to the user's account B) count
+  once, with the direction of the first-ingested copy; an `account` filter changes which copy wins. No limit,
+  because the totals must count every email of the day; a personal mailbox day is assumed small, and a future
+  cap must not falsify the totals.
 - **Search** (`SearchSql`): one constant SQL fragment per given filter, user text only as bind parameters.
   Filter first, then deduplicate (D5) with `DISTINCT ON (message_id, CASE WHEN message_id IS NULL THEN id END)`
   ordered by `id` (the first copy ingested wins; rows without Message-ID never collapse; an `account` filter
@@ -494,10 +499,11 @@ summarize: it returns compact material and the model writes the summary.
   protected emails.
 - `find_unanswered` reports whole days waiting (floored, never negative), measured from the clock. `to` works as
   in `search_emails` (`To` only); `min_age_hours` leaves out emails sent less than that many hours ago.
-- `get_day_digest` counts every email in its totals, protected ones included. Important emails (D7) are listed up
-  to `max_important`, most recent first, keeping the most recent ones (the total counts all of them). Other received emails are grouped by sender address,
-  case-insensitively, most frequent first. Protected emails are never grouped by sender nor rated for importance:
-  they are listed by id only, as in §7.1.
+- `get_day_digest` covers the local day in the user's zone and counts every email in its totals (received and
+  sent, each email once after deduplication), protected ones included. Important emails (D7) are listed up
+  to `max_important`, most recent first, keeping the most recent ones (the total counts all of them). Other
+  received emails are grouped by sender address, case-insensitively, most frequent first. Protected emails are
+  never grouped by sender nor rated for importance: they are listed by id only, as in §7.1.
 
 ### 7.1 Result format
 

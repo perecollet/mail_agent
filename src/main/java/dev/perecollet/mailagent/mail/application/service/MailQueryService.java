@@ -152,7 +152,8 @@ public class MailQueryService implements SearchEmails, GetEmail, GetThread, Find
                 .toList();
         // the most recent important emails, whatever order the repository returned
         List<EmailView> mostRecentImportant = important.stream()
-                .sorted(Comparator.comparing(EmailRow::receivedAt).reversed())
+                .sorted(Comparator.comparing(EmailRow::receivedAt).reversed()
+                        .thenComparing(EmailRow::id, Comparator.reverseOrder()))
                 .limit(criteria.maxImportant())
                 // protected rows never get here; re-checking is deliberate defense in depth
                 .map(row -> summaryOrProtected(row, LIST_SNIPPET_CHARS))

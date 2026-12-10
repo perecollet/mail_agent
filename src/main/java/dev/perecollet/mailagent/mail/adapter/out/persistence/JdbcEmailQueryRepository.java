@@ -123,7 +123,8 @@ public class JdbcEmailQueryRepository implements EmailQueryRepository {
 
     @Override
     public List<EmailRow> findDay(LocalDate date, String account, ZoneId zone) {
-        throw new UnsupportedOperationException("findDay: not implemented yet (#28)");
+        DaySql query = DaySql.of(date, account, zone, ownAddresses);
+        return jdbc.sql(query.sql()).params(query.params()).query(JdbcEmailQueryRepository::mapRow).list();
     }
 
     private static EmailRow mapRow(ResultSet rs, int rowNum) throws SQLException {

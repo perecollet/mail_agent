@@ -38,6 +38,9 @@ public interface EmailQueryRepository {
      */
     List<EmailRow> findUnanswered(UnansweredCriteria criteria, ZoneId zone, Instant now);
 
-    /** Every email received or sent on {@code date}, optionally of one account, oldest first. */
+    /**
+     * Every email received or sent on the local day {@code date} in {@code zone}, optionally of one account,
+     * newest first, without limit (the digest totals count them all).
+     */
     List<EmailRow> findDay(LocalDate date, String account, ZoneId zone);
 }

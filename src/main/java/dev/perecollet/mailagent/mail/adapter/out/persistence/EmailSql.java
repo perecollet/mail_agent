@@ -26,6 +26,9 @@ final class EmailSql {
                         WHERE o.direction = 'OUTBOUND' AND o.deleted_at IS NULL
                           AND o.to_addresses @> ARRAY[e.from_address])) AS known_correspondent""";
 
+    /** {@code LIMIT ALL}: no limit, for queries whose callers must see every row. */
+    static final String NO_LIMIT = "ALL";
+
     /** Groups copies of the same email (design D5); rows without Message-ID never collapse. */
     static final String DEDUP_KEY = "e.message_id, CASE WHEN e.message_id IS NULL THEN e.id END";
 
@@ -64,7 +67,7 @@ final class EmailSql {
      * @param where       the filter over {@code email e}, before deduplication
      * @param preference  {@code ORDER BY} terms choosing which copy of a duplicated email is kept
      * @param pageOrder   order over the deduplicated rows ({@code d}) that decides which rows the page keeps
-     * @param limit       the page size: a {@code :parameter}
+     * @param limit       the page size: a {@code :parameter}, or {@code ALL} for no limit
      * @param resultOrder order of the returned rows ({@code e})
      */
     static String deduplicatedPage(String with, String body, String where, String preference, String pageOrder,
