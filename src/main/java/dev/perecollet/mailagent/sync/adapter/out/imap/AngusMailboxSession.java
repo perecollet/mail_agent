@@ -93,6 +93,13 @@ final class AngusMailboxSession implements MailboxSession {
     }
 
     @Override
+    public List<String> folderNames() {
+        return call("list folders", null, () -> Arrays.stream(store.getDefaultFolder().list("*"))
+                .map(Folder::getFullName)
+                .toList());
+    }
+
+    @Override
     public MailboxStatus status(FolderRef folder) {
         return call("status", folder, () -> {
             IMAPFolder imapFolder = open(folder);

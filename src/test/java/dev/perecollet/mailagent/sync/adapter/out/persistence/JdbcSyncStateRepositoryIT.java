@@ -302,6 +302,59 @@ class JdbcSyncStateRepositoryIT {
         return folderId;
     }
 
+    @Test
+    void storedFoldersReturnsEveryFolderOfTheAccountWithItsCursor() {
+        FolderCursor inbox = repository.loadOrCreate(ACCOUNT, INBOX);
+        repository.save(inbox.resetTo(300L).advancedTo(12L));
+        FolderCursor sent = repository.loadOrCreate(ACCOUNT, SENT);
+        repository.loadOrCreate("other", INBOX);
+
+        assertThat(repository.storedFolders(ACCOUNT)).containsExactly(
+                new FolderCursor(inbox.folderId(), ACCOUNT, INBOX, 300L, 12L), sent);
+        assertThat(repository.storedFolders("unknown")).isEmpty();
+    }
+
+    @Test
+    void recordFolderMissCountsConsecutiveMissesUntilCleared() {
+        long folderId = repository.loadOrCreate(ACCOUNT, INBOX).folderId();
+
+        assertThat(repository.recordFolderMiss(folderId)).isOne();
+        assertThat(repository.recordFolderMiss(folderId)).isEqualTo(2);
+        repository.clearFolderMisses(folderId);
+        assertThat(missedReconciles(folderId)).isZero();
+        assertThat(repository.recordFolderMiss(folderId)).isOne();
+    }
+
+    @Test
+    void loadOrCreateClearsTheMissesOfAFolderTheServerListsAgain() {
+        long folderId = repository.loadOrCreate(ACCOUNT, INBOX).folderId();
+        repository.recordFolderMiss(folderId);
+        repository.recordFolderMiss(folderId);
+
+        repository.loadOrCreate(ACCOUNT, INBOX);
+
+        assertThat(missedReconciles(folderId)).isZero();
+    }
+
+    @Test
+    void recordFolderMissOnAnUnknownFolderFails() {
+        assertThatThrownBy(() -> repository.recordFolderMiss(999_999L)).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void clearFolderMissesOnAnUnknownFolderIsIgnored() {
+        repository.clearFolderMisses(999_999L);
+
+        assertThat(count("mail_folder")).isZero();
+    }
+
+    private int missedReconciles(long folderId) {
+        return jdbc.sql("SELECT missed_reconciles FROM mail_folder WHERE id = ?")
+                .param(folderId)
+                .query(Integer.class)
+                .single();
+    }
+
     private List<String> folderRows() {
         return jdbc.sql("SELECT concat_ws('|', id, account_id, name, role) FROM mail_folder ORDER BY id")
                 .query(String.class)

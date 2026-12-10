@@ -30,6 +30,11 @@ import org.slf4j.LoggerFactory;
  * would never be imported again. The run therefore fails, marking nothing, when the server's listing looks
  * incomplete: empty for a non-empty folder, or more than {@value #MAX_LISTING_SHORTFALL} (as a fraction) short of the
  * folder's message count. A small shortfall, such as a message expunged between STATUS and the listing, passes.
+ *
+ * <p>A stored folder the server no longer lists (deleted or renamed by another client) is never visited by the loop
+ * above. It is counted as missing once per run, and only after {@value #MISSES_BEFORE_DELETION} consecutive misses
+ * are its live emails marked deleted. A failed, empty or incomplete folder listing (one missing a folder resolved
+ * in the same run) counts nothing and marks nothing.
  */
 public class MailboxReconcileService implements ReconcileMailbox {
 
@@ -38,6 +43,9 @@ public class MailboxReconcileService implements ReconcileMailbox {
 
     /** Largest fraction of the folder's message count the server's UID listing may be short of. */
     static final double MAX_LISTING_SHORTFALL = 0.05;
+
+    /** Consecutive reconciliations a stored folder must be missing from the server before its emails are deleted. */
+    static final int MISSES_BEFORE_DELETION = 3;
 
     private final MailServerReader mailServer;
     private final EmailStore emailStore;
@@ -57,7 +65,8 @@ public class MailboxReconcileService implements ReconcileMailbox {
         List<SyncRunResult> results = new ArrayList<>();
         MailboxSession session = mailServer.open(account);
         try {
-            for (FolderRef folder : session.resolveFolders(account.folders())) {
+            List<FolderRef> resolved = session.resolveFolders(account.folders());
+            for (FolderRef folder : resolved) {
                 FolderCursor cursor;
                 try {
                     cursor = syncState.loadOrCreate(account.id(), folder);
@@ -67,6 +76,7 @@ public class MailboxReconcileService implements ReconcileMailbox {
                 }
                 reconcileFolder(session, cursor).ifPresent(result -> record(result, folder, account, results));
             }
+            reconcileMissingFolders(session, account, resolved, results);
         } finally {
             closeQuietly(session, account);
         }
@@ -117,6 +127,89 @@ public class MailboxReconcileService implements ReconcileMailbox {
             log.error("Reconciliation of {} of account {} failed", cursor.folderName(), cursor.accountId(), e);
             return Optional.of(SyncRunResult.failure(
                     cursor.folderId(), SyncKind.RECONCILE, startedAt, clock.instant(), listed, describe(e)));
+        }
+    }
+
+    /**
+     * Counts the stored, synchronized folders the server no longer lists and, once a folder has been missing for
+     * {@value #MISSES_BEFORE_DELETION} runs in a row, marks its live emails deleted. A folder listed again has its
+     * misses cleared. Lists the server's folders only when there is a candidate.
+     */
+    private void reconcileMissingFolders(
+            MailboxSession session, MailAccount account, List<FolderRef> resolved, List<SyncRunResult> results) {
+        Set<String> resolvedNames = new HashSet<>();
+        resolved.forEach(folder -> resolvedNames.add(folder.name()));
+        List<FolderCursor> candidates;
+        try {
+            candidates = syncState.storedFolders(account.id()).stream()
+                    .filter(FolderCursor::isInitialized)
+                    .filter(cursor -> !resolvedNames.contains(cursor.folderName()))
+                    .toList();
+        } catch (RuntimeException e) {
+            log.error("Cannot load the stored folders of account {}", account.id(), e);
+            return;
+        }
+        if (candidates.isEmpty()) {
+            return;
+        }
+        Set<String> onServer;
+        try {
+            onServer = new HashSet<>(session.folderNames());
+        } catch (RuntimeException e) {
+            // Safety rule: a failed listing says nothing about which folders exist.
+            log.error("Cannot list the folders of account {}: no folder counted as missing", account.id(), e);
+            return;
+        }
+        if (onServer.isEmpty() || !onServer.containsAll(resolvedNames)) {
+            // Safety rule: an empty listing, or one without a folder resolved in this very run, is incomplete and
+            // never evidence that a folder is gone.
+            log.warn("Account {}: the server's folder listing looks incomplete, no folder counted as missing",
+                    account.id());
+            return;
+        }
+        for (FolderCursor cursor : candidates) {
+            if (onServer.contains(cursor.folderName())) {
+                clearMisses(cursor);
+            } else {
+                reconcileMissingFolder(cursor)
+                        .ifPresent(result -> record(result, cursor.folder(), account, results));
+            }
+        }
+    }
+
+    /** Empty while the folder has missed fewer than the threshold, or when it has no live email left to mark. */
+    private Optional<SyncRunResult> reconcileMissingFolder(FolderCursor cursor) {
+        Instant startedAt = clock.instant();
+        try {
+            int misses = syncState.recordFolderMiss(cursor.folderId());
+            if (misses < MISSES_BEFORE_DELETION) {
+                log.warn("Folder {} of account {} is not on the server ({} of {} consecutive misses before deletion)",
+                        cursor.folderName(), cursor.accountId(), misses, MISSES_BEFORE_DELETION);
+                return Optional.empty();
+            }
+            long uidValidity = cursor.uidValidity();
+            List<Long> live = emailStore.liveUids(cursor.folderId(), uidValidity);
+            if (live.isEmpty()) {
+                return Optional.empty();
+            }
+            int marked = emailStore.markDeleted(cursor.folderId(), uidValidity, live, clock.instant());
+            log.warn("Folder {} of account {} missing from the server for {} reconciliations: {} marked as deleted",
+                    cursor.folderName(), cursor.accountId(), misses, marked);
+            return Optional.of(SyncRunResult.success(
+                    cursor.folderId(), SyncKind.RECONCILE, startedAt, clock.instant(), 0, marked));
+        } catch (RuntimeException e) {
+            log.error("Reconciliation of missing folder {} of account {} failed",
+                    cursor.folderName(), cursor.accountId(), e);
+            return Optional.of(SyncRunResult.failure(
+                    cursor.folderId(), SyncKind.RECONCILE, startedAt, clock.instant(), 0, describe(e)));
+        }
+    }
+
+    private void clearMisses(FolderCursor cursor) {
+        try {
+            syncState.clearFolderMisses(cursor.folderId());
+        } catch (RuntimeException e) {
+            log.error("Cannot clear the misses of folder {} of account {}", cursor.folderName(), cursor.accountId(), e);
         }
     }
 

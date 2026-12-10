@@ -3,11 +3,13 @@ package dev.perecollet.mailagent.sync.adapter.out.persistence;
 import dev.perecollet.mailagent.sync.application.port.out.SyncStateRepository;
 import dev.perecollet.mailagent.sync.domain.FolderCursor;
 import dev.perecollet.mailagent.sync.domain.FolderRef;
+import dev.perecollet.mailagent.sync.domain.FolderRole;
 import dev.perecollet.mailagent.sync.domain.SyncKind;
 import dev.perecollet.mailagent.sync.domain.SyncRunResult;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Objects;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -28,12 +30,30 @@ public class JdbcSyncStateRepository implements SyncStateRepository {
 
     /**
      * Creates the folder the first time and returns its cursor. On conflict the role is updated (a configuration
-     * change wins) which also makes {@code RETURNING} yield the existing row.
+     * change wins) and the missed reconciliations cleared (the server listed the folder); updating also makes
+     * {@code RETURNING} yield the existing row.
      */
     private static final String UPSERT_FOLDER = """
             INSERT INTO mail_folder (account_id, name, role) VALUES (:accountId, :name, :role)
-            ON CONFLICT (account_id, name) DO UPDATE SET role = EXCLUDED.role
+            ON CONFLICT (account_id, name) DO UPDATE SET role = EXCLUDED.role, missed_reconciles = 0
             RETURNING id, uid_validity, last_uid
+            """;
+
+    private static final String STORED_FOLDERS = """
+            SELECT id, name, role, uid_validity, last_uid
+              FROM mail_folder
+             WHERE account_id = :accountId
+             ORDER BY id
+            """;
+
+    private static final String RECORD_MISS = """
+            UPDATE mail_folder SET missed_reconciles = missed_reconciles + 1
+             WHERE id = :folderId
+            RETURNING missed_reconciles
+            """;
+
+    private static final String CLEAR_MISSES = """
+            UPDATE mail_folder SET missed_reconciles = 0 WHERE id = :folderId AND missed_reconciles <> 0
             """;
 
     /**
@@ -92,6 +112,37 @@ public class JdbcSyncStateRepository implements SyncStateRepository {
                         rs.getObject("uid_validity", Long.class),
                         rs.getLong("last_uid")))
                 .single();
+    }
+
+    @Override
+    public List<FolderCursor> storedFolders(String accountId) {
+        Objects.requireNonNull(accountId, "accountId");
+        return jdbcClient.sql(STORED_FOLDERS)
+                .param("accountId", accountId)
+                .query((rs, rowNum) -> new FolderCursor(
+                        rs.getLong("id"),
+                        accountId,
+                        new FolderRef(rs.getString("name"), FolderRole.valueOf(rs.getString("role"))),
+                        rs.getObject("uid_validity", Long.class),
+                        rs.getLong("last_uid")))
+                .list();
+    }
+
+    @Override
+    @Transactional
+    public int recordFolderMiss(long folderId) {
+        return jdbcClient.sql(RECORD_MISS)
+                .param("folderId", folderId)
+                .query(Integer.class)
+                .optional()
+                .orElseThrow(() -> new IllegalStateException(
+                        "Folder %d does not exist in mail_folder".formatted(folderId)));
+    }
+
+    @Override
+    @Transactional
+    public void clearFolderMisses(long folderId) {
+        jdbcClient.sql(CLEAR_MISSES).param("folderId", folderId).update();
     }
 
     @Override
