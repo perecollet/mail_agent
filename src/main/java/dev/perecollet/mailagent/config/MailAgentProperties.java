@@ -23,6 +23,7 @@ import org.springframework.validation.annotation.Validated;
 public record MailAgentProperties(
         @NotEmpty List<@Valid Account> accounts,
         @Valid @DefaultValue Sync sync,
+        @Valid @DefaultValue Privacy privacy,
         @NotNull @DefaultValue("Europe/Madrid") ZoneId timezone) {
 
     public record Account(
@@ -89,6 +90,25 @@ public record MailAgentProperties(
         @AssertTrue(message = "max-attachment-size must be positive")
         public boolean isMaxAttachmentSizePositive() {
             return maxAttachmentSize != null && maxAttachmentSize.toBytes() > 0;
+        }
+    }
+
+    /**
+     * Protected senders (design D6): indexed, but their content, sender and subject never reach the Claude API.
+     * Entries are normalized by {@code PrivacyPolicy}; a domain covers its subdomains.
+     */
+    public record Privacy(List<String> excludedDomains, List<String> excludedAddresses) {
+
+        public Privacy {
+            excludedDomains = excludedDomains == null ? List.of() : List.copyOf(excludedDomains);
+            excludedAddresses = excludedAddresses == null ? List.of() : List.copyOf(excludedAddresses);
+        }
+
+        /** Counts only: the lists are personal data. */
+        @Override
+        public String toString() {
+            return "Privacy[excludedDomains=%d, excludedAddresses=%d]"
+                    .formatted(excludedDomains.size(), excludedAddresses.size());
         }
     }
 }

@@ -55,17 +55,18 @@ dev.perecollet.mailagent
 ├── MailAgentApplication.java          @SpringBootApplication + @ConfigurationPropertiesScan
 │
 ├── config/                            cross-cutting configuration
-│   ├── MailAgentProperties            mailagent.* (accounts, sync, timezone)
+│   ├── MailAgentProperties            mailagent.* (accounts, sync, privacy, timezone)
 │   ├── ClockConfig                    Clock in mailagent.timezone (injectable in tests)
 │   ├── SchedulingConfig               @EnableScheduling (single-thread pool, design D9)
-│   └── SyncConfig                     MailAccounts, SyncSettings, ImapSettings, MessageNormalizer and the
-│                                      SyncMailbox use case, built from mailagent.*
+│   ├── SyncConfig                     MailAccounts, SyncSettings, ImapSettings, MessageNormalizer and the
+│   │                                  SyncMailbox use case, built from mailagent.*
+│   └── MailConfig                     PrivacyPolicy (from mailagent.privacy) and ImportancePolicy
 │
 ├── mail/                              read side: queries over the indexed mailbox
 │   ├── domain/
 │   │   ├── EmailSummary, EmailDetail, AttachmentRef, ThreadView, DayDigest   (read projections)
-│   │   ├── PrivacyPolicy              is a sender protected? → decides redaction
-│   │   └── ImportancePolicy           non-AI importance heuristic
+│   │   ├── PrivacyPolicy, Participants        is an email protected? → decides redaction (D6)
+│   │   └── ImportancePolicy, ImportanceSignals non-AI importance heuristic (D7)
 │   ├── application/
 │   │   ├── port/in/   SearchEmails, GetEmail, GetThread, FindUnanswered, GetDayDigest
 │   │   ├── port/out/  EmailQueryRepository
@@ -187,11 +188,26 @@ Both rows are kept (they are two distinct IMAP facts) and queries use `DISTINCT 
 
 **D6. Exclusions evaluated at query time.** The list of protected domains and addresses lives in configuration
 and `PrivacyPolicy` applies it when building each result. Changing the list takes effect immediately, without
-reindexing.
+reindexing. An address is protected when it is an excluded address or its domain is an excluded domain or a
+subdomain of one (entries are lowercased and trimmed; a leading `@` or `*.` and a trailing dot are ignored).
+A domain entry that still contains `@`, or an address entry without `@`, fails startup (the error names the
+list, never the entry), so a typo never silently protects nothing.
+An `INBOUND` email is protected by its sender only (a protected `Cc` does not protect it); an `OUTBOUND` email
+is protected by any protected `To` or `Cc` recipient. An email without a sender is not protected. A protected
+email is returned in the redacted form of §7.1.
 
 **D7. Importance computed at query time.** `ImportancePolicy` combines signals stored at ingestion
 (`has_list_unsubscribe`, `is_provider_important`, direct recipient) with "known correspondent" (someone the
-user has written to), resolved with a subquery over `OUTBOUND` emails.
+user has written to), resolved with a subquery over `OUTBOUND` emails. "Direct recipient" means one of the
+user's addresses is in `To`. The first matching rule wins:
+
+| # | Condition | Important |
+|---|-----------|-----------|
+| 1 | `OUTBOUND` | no |
+| 2 | `has_list_unsubscribe` and not a known correspondent | no |
+| 3 | `is_provider_important` | yes |
+| 4 | known correspondent and direct recipient | yes |
+| 5 | otherwise | no |
 
 **D8. Conversation history stores text only.** `tool_use` and `tool_result` blocks exist only inside a run.
 Later turns never carry email content, which saves tokens and keeps an injection from persisting in history.
@@ -413,7 +429,7 @@ summarize: it returns compact material and the model writes the summary.
 ### 7.1 Result format
 
 Compact JSON; dates in local time with offset. Text written by third parties is always in string values, never
-in keys. A protected email returns only:
+in keys. A protected email (D6) returns only the following (no sender, recipients, subject, body or attachment names):
 
 ```json
 {"id": 812, "date": "2026-09-30T10:12+02:00", "account": "gmail", "protected": true}
@@ -513,12 +529,17 @@ MAILAGENT_ACCOUNTS_0_ADDRESSES=a@gmail.com,b@gmail.com
 `interval` (PT15M), `reconcile-cron` (`0 0 4 * * *`), `initial-window` (P6M), `batch-size` (50), `flags-window`
 (P7D), `run-retention` (P30D), `imap-timeout` (PT30S), `max-body-chars` (100000), `max-attachment-size` (10MB).
 
+**Privacy** (`mailagent.privacy.*`, optional; empty by default, see D6):
+
+```
+MAILAGENT_PRIVACY_EXCLUDED_DOMAINS=bank.example,health.example   # a domain covers its subdomains
+MAILAGENT_PRIVACY_EXCLUDED_ADDRESSES=someone@lawyer.example
+```
+
 **Added in later phases:**
 
 ```
 # Phase 3 · privacy and agent
-MAILAGENT_PRIVACY_EXCLUDED_DOMAINS=bank.example,health.example   # a domain covers its subdomains
-MAILAGENT_PRIVACY_EXCLUDED_ADDRESSES=
 ANTHROPIC_API_KEY=...
 MAILAGENT_AGENT_MODEL=claude-haiku-4-5
 MAILAGENT_AGENT_MAX_ITERATIONS=6
