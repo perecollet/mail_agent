@@ -13,12 +13,16 @@ import dev.perecollet.mailagent.sync.domain.FlagState;
 import dev.perecollet.mailagent.sync.domain.FolderCursor;
 import dev.perecollet.mailagent.sync.domain.FolderRef;
 import dev.perecollet.mailagent.sync.domain.FolderRole;
+import dev.perecollet.mailagent.sync.domain.MessageIds;
 import java.sql.Array;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -126,6 +130,30 @@ class JdbcEmailStoreIT {
         assertThat(jdbc.sql("SELECT count(*) FROM email WHERE references_ids @> ARRAY['root@example.com']")
                         .query(Long.class).single())
                 .isOne();
+    }
+
+    @Test
+    void storesRandomThreadIdsOfTheMaximumLengthAndDropsLongerOnes() throws SQLException {
+        Random random = new Random(49);
+        String longest = randomId(random, MessageIds.MAX_ID_LENGTH);
+        String tooLong = randomId(random, MessageIds.MAX_ID_LENGTH + 1);
+        String references = IntStream.range(0, EmailRecord.MAX_REFERENCES)
+                .mapToObj(i -> "<" + randomId(random, MessageIds.MAX_ID_LENGTH) + ">")
+                .collect(Collectors.joining(" "));
+        EmailRecord base = email(inboxId, UID_VALIDITY, 1, "long ids", List.of());
+        EmailRecord longIds = new EmailRecord(
+                ACCOUNT, inboxId, UID_VALIDITY, 1, MessageIds.normalize("<" + longest + ">"),
+                MessageIds.normalize("<" + tooLong + ">"), MessageIds.parseReferences(references),
+                base.direction(), base.fromAddress(), base.fromName(), base.toAddresses(), base.ccAddresses(),
+                base.subject(), base.subjectNormalized(), base.sentAt(), base.receivedAt(), false, false, false,
+                base.bodyText(), base.bodyStripped(), false, null, List.of());
+
+        store.storeBatch(List.of(longIds), cursor(inboxId, UID_VALIDITY, 1));
+
+        Map<String, Object> row = jdbc.sql("SELECT * FROM email").query().singleRow();
+        assertThat(row).containsEntry("message_id", longest).containsEntry("in_reply_to", null);
+        assertThat(array(row.get("references_ids"))).hasSize(EmailRecord.MAX_REFERENCES);
+        assertThat(storedCursor(inboxId)).isEqualTo("100:1");
     }
 
     @Test
@@ -515,6 +543,16 @@ class JdbcEmailStoreIT {
                 base.direction(), base.fromAddress(), base.fromName(), base.toAddresses(), base.ccAddresses(),
                 base.subject(), base.subjectNormalized(), base.sentAt(), receivedAt, seen, false, false,
                 base.bodyText(), base.bodyStripped(), false, null, List.of());
+    }
+
+    /** A lower-case alphanumeric id, which compresses poorly, like a sender-crafted one would. */
+    private static String randomId(Random random, int length) {
+        String alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+        StringBuilder id = new StringBuilder(length);
+        while (id.length() < length - "@x".length()) {
+            id.append(alphabet.charAt(random.nextInt(alphabet.length())));
+        }
+        return id.append("@x").toString();
     }
 
     private static FetchedAttachment pdf(String partPath) {

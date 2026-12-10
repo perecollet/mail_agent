@@ -1,5 +1,6 @@
 package dev.perecollet.mailagent.sync.domain;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -11,9 +12,16 @@ import java.util.regex.Pattern;
 /**
  * Normalizes the thread headers {@code Message-ID}, {@code In-Reply-To} and {@code References}: angle brackets
  * and whitespace removed, lower-cased (design §5.5). Malformed input never throws; it yields {@code null} or an
- * empty list.
+ * empty list. Ids longer than {@value #MAX_ID_LENGTH} bytes are dropped: they are sender-controlled and an
+ * oversized one would exceed the Postgres index row limit, failing the batch on every sync cycle.
  */
 public final class MessageIds {
+
+    /**
+     * The RFC 5322 line limit. Valid ids are ASCII, so this is measured in UTF-8 bytes: a non-ASCII id cannot get
+     * past the B-tree row limit (~2.7 KB) by using multi-byte characters.
+     */
+    public static final int MAX_ID_LENGTH = 998;
 
     /** RFC 5322 comments, e.g. {@code (Ana's message of Monday)}; nesting is not supported. */
     private static final Pattern COMMENT = Pattern.compile("\\([^()]*\\)");
@@ -63,7 +71,7 @@ public final class MessageIds {
             String candidate = matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
             // Folded headers can break a long id across lines.
             String id = WHITESPACE.matcher(candidate).replaceAll("").toLowerCase(Locale.ROOT);
-            if (!id.isEmpty()) {
+            if (!id.isEmpty() && id.getBytes(StandardCharsets.UTF_8).length <= MAX_ID_LENGTH) {
                 ids.add(id);
             }
         }
