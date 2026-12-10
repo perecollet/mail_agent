@@ -42,7 +42,7 @@ class ArchitectureTest {
     private static final String[] SPRING = {"org.springframework.."};
     private static final String[] JAKARTA_MAIL = {"jakarta.mail..", "org.eclipse.angus.."};
     private static final String[] JDBC = {"java.sql..", "javax.sql..", "org.springframework.jdbc.."};
-    private static final String[] JPA = {"jakarta.persistence.."};
+    private static final String[] JPA = {"jakarta.persistence..", "org.hibernate..", "org.springframework.data.jpa.."};
     private static final String[] ANTHROPIC = {"com.anthropic.."};
     private static final String[] TELEGRAM = {"org.telegram.."};
     private static final String[] PARSERS = {"org.jsoup..", "org.apache.pdfbox.."};
@@ -96,8 +96,8 @@ class ArchitectureTest {
     static final ArchRule JPA_ONLY_IN_AGENT_PERSISTENCE = noClasses()
             .that().resideOutsideOfPackage(ROOT + ".agent.adapter.out.persistence..")
             .should().dependOnClassesThat().resideInAnyPackage(JPA)
-            .because("design §3.1: JPA is only used for agent data, in agent.adapter.out.persistence; "
-                    + "the email index uses JdbcClient");
+            .because("design §3.1: JPA (Jakarta Persistence, Hibernate, Spring Data JPA) is only used for agent "
+                    + "data, in agent.adapter.out.persistence; the email index uses JdbcClient");
 
     @ArchTest
     static final ArchRule JDBC_ONLY_IN_PERSISTENCE_ADAPTERS = noClasses()

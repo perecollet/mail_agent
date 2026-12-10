@@ -110,14 +110,17 @@ dev.perecollet.mailagent
 │   │   └── ReplyReferences            extracts and validates [[mail:ID]] / [[att:ID]]
 │   ├── application/
 │   │   ├── port/in/   AskAgent
-│   │   ├── port/out/  LlmClient (+ LlmRequest, LlmMessage, ContentBlock, ToolDefinition, LlmResponse, LlmException), ConversationRepository, RunRepository
+│   │   ├── port/out/  LlmClient (+ LlmRequest, LlmMessage, ContentBlock, ToolDefinition, LlmResponse, LlmException),
+│   │   │              ConversationRepository, RunRepository (+ ToolCallAudit: one agent_tool_call row)
 │   │   ├── service/   AgentService    (loop, iteration cap, daily budget)
 │   │   └── tools/     ToolRegistry, MailTool (interface), MailTools (the full set, in order) and one class
 │   │                  per tool; SchemaValidator, ToolArguments, ToolDefinition, ToolResult, ToolException,
 │   │                  EmailJson (§7.1)
 │   └── adapter/out/
 │       ├── anthropic/    AnthropicLlmClient, AnthropicMapper, AnthropicSettings   (the only code that knows the SDK)
-│       └── persistence/  JPA entities + Spring Data repositories implementing the out ports
+│       └── persistence/  JpaConversationRepository, JpaRunRepository (implement the out ports) over package-private
+│                         JPA entities (ConversationEntity, TurnEntity, AgentRunEntity, ToolCallEntity) and
+│                         Spring Data repositories
 │
 └── telegram/                          user interface
     ├── application/port/out/  AttachmentDownloader   (implemented by sync.adapter.out.imap: the only out port used across contexts)
@@ -143,7 +146,8 @@ Packages are created when their first class is written; the tree above is the ta
 - Only `sync.adapter.out.imap` imports `jakarta.mail..` and `org.eclipse.angus..`.
 - Only `agent.adapter.out.anthropic` imports `com.anthropic..`.
 - Only `telegram.adapter..` imports `org.telegram..`.
-- JPA (`jakarta.persistence..`) is only used in `agent.adapter.out.persistence`.
+- JPA (`jakarta.persistence..`, `org.hibernate..`, `org.springframework.data.jpa..`) is only used in
+  `agent.adapter.out.persistence`.
 - JDBC (`java.sql..`, `javax.sql..`, `org.springframework.jdbc..`) is only used in `..adapter.out.persistence..`
   and in `config.MailConfig`, which only passes the `JdbcClient` bean to the `JdbcEmailQueryRepository` it builds
   (exempted by exact class name; the rest of `config` stays JDBC-free).
@@ -444,6 +448,10 @@ An applied migration is never edited: every change is a new `V<n>__<description>
   - `agent_run`: one question; iterations, tokens (input, output, cache read/write) and cost. `id` is a UUID
     assigned by the application.
   - `agent_tool_call`: audit of every tool call; `input` is `jsonb` (mapped with `@JdbcTypeCode(SqlTypes.JSON)`).
+  - Foreign keys are plain id columns in the entities (no JPA associations): rows are only read by id or
+    conversation id. `RunRepository.save` loads the run by id (one `SELECT`) and updates it, or persists it when absent;
+    `AgentRunEntity` implements `Persistable` so that persist is a plain `INSERT`, not a `merge` with a second `SELECT`.
+    `spring.jpa.open-in-view` is off.
 
 ### 6.1 Query notes
 
