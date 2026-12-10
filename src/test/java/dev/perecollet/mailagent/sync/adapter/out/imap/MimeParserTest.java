@@ -122,6 +122,78 @@ class MimeParserTest {
         assertThat(message.attachments()).extracting(FetchedAttachment::fileName).containsExactly("notes.txt");
     }
 
+    @Test
+    void concatenatesAPlainBodySplitAroundAnInlineImage() throws Exception {
+        FetchedMessage message = parser.parse(
+                1,
+                serialized(mixed(
+                        text("text before the photo", "plain"),
+                        inlineImage("photo.jpg"),
+                        text("text after the photo", "plain"))));
+
+        assertThat(message.plainText()).isEqualTo("text before the photo\ntext after the photo");
+        assertThat(message.attachments()).singleElement().satisfies(attachment -> {
+            assertThat(attachment.partPath()).isEqualTo("2");
+            assertThat(attachment.inline()).isTrue();
+        });
+    }
+
+    @Test
+    void concatenatesAnHtmlBodySplitAroundAnInlineImageInsideAnAlternative() throws Exception {
+        MimeMultipart htmlPieces = new MimeMultipart("mixed");
+        htmlPieces.addBodyPart(text("<p>before</p>", "html"));
+        htmlPieces.addBodyPart(inlineImage("photo.jpg"));
+        htmlPieces.addBodyPart(text("<p>after</p>", "html"));
+        MimeMultipart alternative = new MimeMultipart("alternative");
+        alternative.addBodyPart(text("before\n[photo.jpg]\nafter", "plain"));
+        alternative.addBodyPart(wrap(htmlPieces));
+        MimeMessage mime = new MimeMessage(SESSION);
+        mime.setContent(alternative);
+
+        FetchedMessage message = parser.parse(1, serialized(mime));
+
+        assertThat(message.html()).isEqualTo("<p>before</p>\n<p>after</p>");
+        assertThat(message.plainText()).isEqualTo("before\n[photo.jpg]\nafter");
+        assertThat(message.attachments()).extracting(FetchedAttachment::partPath).containsExactly("2.2");
+    }
+
+    @Test
+    void anAlternativeStillKeepsOnlyOneVersionOfEachType() throws Exception {
+        MimeMultipart alternative = new MimeMultipart("alternative");
+        alternative.addBodyPart(text("first version", "plain"));
+        alternative.addBodyPart(text("second version", "plain"));
+        alternative.addBodyPart(text("<p>first html</p>", "html"));
+        alternative.addBodyPart(text("<p>second html</p>", "html"));
+        MimeMessage mime = new MimeMessage(SESSION);
+        mime.setContent(alternative);
+
+        FetchedMessage message = parser.parse(1, serialized(mime));
+
+        assertThat(message.plainText()).isEqualTo("first version");
+        assertThat(message.html()).isEqualTo("<p>first html</p>");
+    }
+
+    @Test
+    void doesNotAppendATextPartToABodyReadFromAnotherMultipart() throws Exception {
+        FetchedMessage message = parser.parse(
+                1, serialized(mixed(wrap(alternative()), text("separate trailing text", "plain"))));
+
+        assertThat(message.plainText()).isEqualTo("plain version");
+    }
+
+    @Test
+    void anAttachedTextFileBetweenBodyPiecesIsNotPartOfTheBody() throws Exception {
+        FetchedMessage message = parser.parse(
+                1,
+                serialized(mixed(
+                        text("first piece", "plain"),
+                        file("notes.txt", "text/plain", "attached notes".getBytes(StandardCharsets.US_ASCII)),
+                        text("second piece", "plain"))));
+
+        assertThat(message.plainText()).isEqualTo("first piece\nsecond piece");
+        assertThat(message.attachments()).extracting(FetchedAttachment::fileName).containsExactly("notes.txt");
+    }
+
     // --- headers ---
 
     @Test
@@ -561,6 +633,13 @@ class MimeParserTest {
         part.setFileName(name);
         part.setDisposition(Part.ATTACHMENT);
         return part;
+    }
+
+    /** An image embedded the way Apple Mail does it: inline disposition and a file name, inside the body. */
+    private static MimeBodyPart inlineImage(String name) throws MessagingException {
+        MimeBodyPart image = file(name, "image/jpeg", new byte[] {1, 2, 3});
+        image.setDisposition(Part.INLINE);
+        return image;
     }
 
     private static FetchedAttachment onlyAttachment(MimeParser parser, MimeBodyPart file) throws Exception {

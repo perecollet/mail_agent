@@ -43,8 +43,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
- * Turns a Jakarta Mail {@link Message} into a {@link FetchedMessage}: raw headers, flags, the first plain and HTML
- * bodies, and attachment metadata with the IMAP part path of each part (design §5.5).
+ * Turns a Jakarta Mail {@link Message} into a {@link FetchedMessage}: raw headers, flags, the plain and HTML bodies,
+ * and attachment metadata with the IMAP part path of each part (design §5.5).
  *
  * <p>Read-only: it never changes flags or anything else on the server, and IMAP bodies are read with
  * {@code BODY.PEEK}. One malformed message must not block a folder, so unreadable addresses, charsets, content
@@ -61,6 +61,9 @@ public class MimeParser {
 
     /** Upper bound of a text body read into memory; normalization truncates bodies much earlier. */
     static final int MAX_BODY_BYTES = 5 * 1024 * 1024;
+
+    /** Separator between the pieces of a body split around inline images or attachments. */
+    static final String BODY_PIECE_SEPARATOR = "\n";
 
     /** Deeper MIME parts are ignored: hostile nesting must not exhaust the stack. */
     static final int MAX_DEPTH = 20;
@@ -102,7 +105,7 @@ public class MimeParser {
         InternetAddress from = reader.read("from", () -> firstAddress(message.getFrom()), null);
 
         Content content = new Content();
-        reader.walk(message, "", 0, false, content);
+        reader.walk(message, "", 0, null, null, content);
 
         return new FetchedMessage(
                 uid,
@@ -119,8 +122,8 @@ public class MimeParser {
                 reader.read("seen flag", () -> message.isSet(Flags.Flag.SEEN), false),
                 reader.read("labels", () -> isProviderImportant(message), false),
                 reader.read("headers", () -> message.getHeader("List-Unsubscribe") != null, false),
-                content.plainText,
-                content.html,
+                content.plainText.text,
+                content.html.text,
                 content.attachments);
     }
 
@@ -170,9 +173,38 @@ public class MimeParser {
 
     /** What the walk over the MIME tree collects. */
     private static final class Content {
-        private String plainText;
-        private String html;
+        private final Body plainText = new Body();
+        private final Body html = new Body();
         private final List<FetchedAttachment> attachments = new ArrayList<>();
+    }
+
+    /**
+     * One body type. The first part wins, except that further parts of the same type that are siblings of it inside
+     * the same {@code multipart/mixed} are appended: Apple Mail splits a body around inline images that way. Inside
+     * a {@code multipart/alternative} each part is a full version of the body, so only the first one counts.
+     */
+    private static final class Body {
+        private String text;
+        /** The {@code multipart/mixed} the text was read from, or {@code null} if it cannot be extended. */
+        private Multipart source;
+
+        /** Whether a part with this parent (a {@code multipart/mixed}, or {@code null}) should be read. */
+        boolean accepts(Multipart mixedParent) {
+            return text == null
+                    || (mixedParent != null && mixedParent == source && text.length() < MAX_BODY_BYTES);
+        }
+
+        void add(String piece, Multipart mixedParent) {
+            if (piece == null) {
+                return;
+            }
+            if (text == null) {
+                text = piece;
+                source = mixedParent;
+            } else {
+                text = text + BODY_PIECE_SEPARATOR + piece;
+            }
+        }
     }
 
     @FunctionalInterface
@@ -223,8 +255,9 @@ public class MimeParser {
          * Walks the MIME tree. {@code path} is the IMAP part path of {@code part}; the message itself has the empty
          * path, its single body is part {@code 1}, and the children of a multipart at path {@code p} are
          * {@code p.1}, {@code p.2}… Parts nested deeper than {@link #MAX_DEPTH} multiparts are ignored.
+         * {@code parentType} is the base type of the enclosing multipart, {@code null} for the message itself.
          */
-        void walk(Part part, String path, int depth, boolean insideRelated, Content content) {
+        void walk(Part part, String path, int depth, Multipart parent, String parentType, Content content) {
             if (depth > MAX_DEPTH) {
                 log.debug("Message uid {}: MIME tree deeper than {} levels, rest ignored", uid, MAX_DEPTH);
                 return;
@@ -233,13 +266,12 @@ public class MimeParser {
             if (type.startsWith("multipart/")) {
                 Multipart multipart = read("multipart", () -> part.getContent() instanceof Multipart m ? m : null, null);
                 int count = multipart == null ? 0 : read("multipart", multipart::getCount, 0);
-                boolean related = type.equals("multipart/related");
                 for (int i = 0; i < count; i++) {
                     int index = i;
                     Part child = read("multipart", () -> multipart.getBodyPart(index), null);
                     if (child != null) {
                         String childPath = path.isEmpty() ? String.valueOf(i + 1) : path + "." + (i + 1);
-                        walk(child, childPath, depth + 1, related, content);
+                        walk(child, childPath, depth + 1, multipart, type, content);
                     }
                 }
                 return;
@@ -250,21 +282,21 @@ public class MimeParser {
             boolean attachmentDisposition = Part.ATTACHMENT.equalsIgnoreCase(disposition);
             boolean bodyCandidate = !attachmentDisposition && fileName == null;
 
-            if (bodyCandidate && type.equals("text/plain")) {
-                if (content.plainText == null) {
-                    content.plainText = text(part);
-                }
-                return;
-            }
-            if (bodyCandidate && type.equals("text/html")) {
-                if (content.html == null) {
-                    content.html = text(part);
+            Body body = !bodyCandidate ? null : switch (type) {
+                case "text/plain" -> content.plainText;
+                case "text/html" -> content.html;
+                default -> null;
+            };
+            if (body != null) {
+                Multipart mixedParent = "multipart/mixed".equals(parentType) ? parent : null;
+                if (body.accepts(mixedParent)) {
+                    body.add(text(part), mixedParent);
                 }
                 return;
             }
             // Only embedded images are inline: Apple Mail marks regular attachments such as PDFs inline too.
             boolean inline = !attachmentDisposition && type.startsWith("image/")
-                    && (Part.INLINE.equalsIgnoreCase(disposition) || insideRelated);
+                    && (Part.INLINE.equalsIgnoreCase(disposition) || "multipart/related".equals(parentType));
             Long size = read("size", () -> {
                 int value = part.getSize();
                 return value < 0 ? null : (long) value;
