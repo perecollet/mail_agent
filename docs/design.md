@@ -294,6 +294,10 @@ Rules:
   imported again from scratch. It always goes through `EmailStore.resetFolder`: `EmailStore.storeBatch` and
   `SyncStateRepository.save` both refuse a cursor whose UIDVALIDITY differs from the stored one
   (`IllegalStateException`, nothing written).
+- **UIDVALIDITY returning to an earlier value** (A → B → A, which RFC 3501 forbids with different contents): the
+  reset back to A marks the B emails as deleted and re-imports A from scratch. A stored email that the server
+  returns again under the same `(folder, UIDVALIDITY, UID)` keeps its content but has its `deleted_at` cleared by
+  `EmailStore.storeBatch`, so the A emails inside the initial window reappear.
 - **Who writes the cursor:** `EmailStore.storeBatch` (with each batch), `EmailStore.resetFolder` (UIDVALIDITY
   change) and `SyncStateRepository.save` (first initialization, jump to `UIDNEXT − 1`).
 - **`mail_folder.last_synced_at`** = end of the last successful incremental pass, written by
@@ -343,8 +347,9 @@ current UIDVALIDITY that are not on the server get `deleted_at`. Each folder is 
 - Skipped without a run when the folder was never synchronized, or when UIDVALIDITY changed: the next incremental
   sync handles it.
 - If the server lists no UIDs for a folder whose message count is not zero, or lists more than 5 % fewer UIDs
-  than the folder's message count, the run fails and marks nothing. A false deletion is irreversible (rows are
-  never revived and the cursor is already past the UID), so an incomplete listing must not count as deletions.
+  than the folder's message count, the run fails and marks nothing. A false deletion is irreversible (the cursor
+  is already past the UID, so the email is never fetched again to revive it), so an incomplete listing must not
+  count as deletions.
   A small shortfall, such as a message expunged between `STATUS` and the listing, passes.
 - Marking is idempotent and never revives a row: already deleted emails keep their `deleted_at`.
 - A failing folder or account does not stop the others. After every account, the `sync_run` cleanup always runs:

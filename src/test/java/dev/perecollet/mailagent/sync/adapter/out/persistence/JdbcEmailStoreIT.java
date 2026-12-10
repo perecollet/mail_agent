@@ -248,6 +248,35 @@ class JdbcEmailStoreIT {
     }
 
     @Test
+    void uidValidityReturningToAnEarlierValueRevivesTheEmailsTheServerReturnsAgain() {
+        store.storeBatch(
+                List.of(
+                        email(inboxId, UID_VALIDITY, 1, "back", List.of(pdf("2"))),
+                        email(inboxId, UID_VALIDITY, 2, "gone", List.of())),
+                cursor(inboxId, UID_VALIDITY, 2));
+        List<Long> ids = emailIds();
+        store.resetFolder(cursor(inboxId, 200, 0));
+        store.storeBatch(List.of(email(inboxId, 200, 1, "interim", List.of())), cursor(inboxId, 200, 1));
+
+        store.resetFolder(cursor(inboxId, UID_VALIDITY, 0));
+        store.storeBatch(
+                List.of(email(inboxId, UID_VALIDITY, 1, "changed", List.of(pdf("2"), pdf("3")))),
+                cursor(inboxId, UID_VALIDITY, 1));
+
+        assertThat(jdbc.sql("SELECT subject FROM email WHERE deleted_at IS NULL").query(String.class).list())
+                .containsExactly("back");
+        assertThat(jdbc.sql("SELECT subject FROM email WHERE deleted_at IS NOT NULL ORDER BY id")
+                        .query(String.class)
+                        .list())
+                .containsExactly("gone", "interim");
+        assertThat(emailIds()).hasSize(3).startsWith(ids.toArray(Long[]::new));
+        assertThat(jdbc.sql("SELECT part_path FROM email_attachment").query(String.class).list())
+                .containsExactly("2");
+        assertThat(store.liveUids(inboxId, UID_VALIDITY)).containsExactly(1L);
+        assertThat(storedCursor(inboxId)).isEqualTo("100:1");
+    }
+
+    @Test
     void storeBatchForAMissingFolderFailsWithoutWritingAnything() {
         long missing = sentId + 1000;
         List<EmailRecord> batch = List.of(email(missing, UID_VALIDITY, 1, "valid", List.of(pdf("2"))));

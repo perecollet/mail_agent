@@ -23,7 +23,8 @@ import org.springframework.transaction.annotation.Transactional;
  * {@code mail_folder}, with explicit Postgres SQL (design D3, D4).
  *
  * <p>Idempotent: an email already stored under the same {@code (folder_id, uid_validity, uid)} is skipped with
- * {@code ON CONFLICT DO NOTHING}, and its attachments are only inserted together with a new email row.
+ * {@code ON CONFLICT DO NOTHING}, and its attachments are only inserted together with a new email row. If that
+ * stored row is marked as deleted it is revived, since the server just returned it again (design §5.2).
  * {@code search_vector} is a generated column and is never written here. The folder row must already exist; it
  * is created by the sync state repository.
  */
@@ -47,6 +48,19 @@ public class JdbcEmailStore implements EmailStore {
                 :bodyText, :bodyStripped, :bodyTruncated, :attachmentText, now())
             ON CONFLICT (folder_id, uid_validity, uid) DO NOTHING
             RETURNING id
+            """;
+
+    /**
+     * Clears {@code deleted_at} on an already stored email that the server returned again: after a UIDVALIDITY
+     * that goes A → B → A, the A emails were marked as deleted by the first reset but are back on the server.
+     */
+    private static final String REVIVE_EMAIL = """
+            UPDATE email
+               SET deleted_at = NULL
+             WHERE folder_id = :folderId
+               AND uid_validity = :uidValidity
+               AND uid = :uid
+               AND deleted_at IS NOT NULL
             """;
 
     private static final String INSERT_ATTACHMENT = """
@@ -170,7 +184,8 @@ public class JdbcEmailStore implements EmailStore {
                     .formatted(advancedCursor.folderId(), uidValidity));
         }
         for (EmailRecord email : emails) {
-            insertEmail(email).ifPresent(emailId -> insertAttachments(emailId, email.attachments()));
+            insertEmail(email).ifPresentOrElse(
+                    emailId -> insertAttachments(emailId, email.attachments()), () -> reviveIfDeleted(email));
         }
     }
 
@@ -283,6 +298,15 @@ public class JdbcEmailStore implements EmailStore {
                 .param("attachmentText", email.attachmentText())
                 .query(Long.class)
                 .optional();
+    }
+
+    /** The stored row's content is kept: same UIDVALIDITY and UID means the same message (RFC 3501). */
+    private void reviveIfDeleted(EmailRecord email) {
+        jdbcClient.sql(REVIVE_EMAIL)
+                .param("folderId", email.folderId())
+                .param("uidValidity", email.uidValidity())
+                .param("uid", email.uid())
+                .update();
     }
 
     private void insertAttachments(long emailId, List<FetchedAttachment> attachments) {
