@@ -12,8 +12,9 @@ public interface EmailStore {
 
     /**
      * Stores a batch of emails and the folder cursor advanced past them, in one transaction. Idempotent: an
-     * email already stored under the same {@code (folder_id, uid_validity, uid)} is left unchanged. This is the
-     * only way the cursor moves while messages are being fetched.
+     * email already stored under the same {@code (folder_id, uid_validity, uid)} is left unchanged, except that it
+     * is no longer marked as deleted (the server returned it again, e.g. after UIDVALIDITY went A → B → A). This is
+     * the only way the cursor moves while messages are being fetched.
      *
      * @throws IllegalArgumentException if the cursor is not initialized or an email does not belong to it
      * @throws IllegalStateException    if the folder does not exist or is stored under a different UIDVALIDITY;
