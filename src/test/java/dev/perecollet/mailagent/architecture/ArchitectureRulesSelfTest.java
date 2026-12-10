@@ -17,6 +17,9 @@ import dev.perecollet.mailagent.architecture.fixtures.mailcalls.MessageFlagger;
 import dev.perecollet.mailagent.architecture.fixtures.mailcalls.ReadOnlyReader;
 import dev.perecollet.mailagent.architecture.fixtures.mailcalls.TransportUser;
 import dev.perecollet.mailagent.architecture.fixtures.sync.application.ApplicationUsingAdapter;
+import dev.perecollet.mailagent.architecture.fixtures.telegram.TelegramOutsideAdapter;
+import dev.perecollet.mailagent.telegram.adapter.in.bot.MailAgentBot;
+import dev.perecollet.mailagent.telegram.selftestfixture.TelegramUsingAgentService;
 import dev.perecollet.mailagent.architecture.fixtures.sync.application.PlainApplication;
 import dev.perecollet.mailagent.architecture.fixtures.sync.domain.DomainUsingSpring;
 import dev.perecollet.mailagent.architecture.fixtures.sync.domain.PlainDomain;
@@ -84,6 +87,18 @@ class ArchitectureRulesSelfTest {
     }
 
     @Test
+    void telegramBotsOutsideTheTelegramAdapterIsRejected() {
+        assertViolated(ArchitectureTest.TELEGRAM_ONLY_IN_TELEGRAM_ADAPTER, TelegramOutsideAdapter.class);
+        assertSatisfied(ArchitectureTest.TELEGRAM_ONLY_IN_TELEGRAM_ADAPTER, MailAgentBot.class, PlainDomain.class);
+    }
+
+    @Test
+    void telegramReachesTheAgentOnlyThroughAskAgent() {
+        assertViolated(ArchitectureTest.CONTEXTS_TALK_THROUGH_INBOUND_PORTS, TelegramUsingAgentService.class);
+        assertSatisfied(ArchitectureTest.CONTEXTS_TALK_THROUGH_INBOUND_PORTS, MailAgentBot.class);
+    }
+
+    @Test
     void sendingMailIsRejected() {
         assertViolated(ArchitectureTest.NO_SENDING_MAIL, TransportUser.class);
         assertSatisfied(ArchitectureTest.NO_SENDING_MAIL, ReadOnlyReader.class);
@@ -134,7 +149,8 @@ class ArchitectureRulesSelfTest {
                 .withImportOption(com.tngtech.archunit.core.importer.ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
                 .importPackages(ArchitectureTest.ROOT);
         assertThatCode(() -> {
-            if (production.contain(DomainUsingSpring.class) || production.contain(AgentUsingSyncInternals.class)) {
+            if (production.contain(DomainUsingSpring.class) || production.contain(AgentUsingSyncInternals.class)
+                    || production.contain(TelegramUsingAgentService.class)) {
                 throw new IllegalStateException("fixtures leaked into the production scan");
             }
         }).doesNotThrowAnyException();

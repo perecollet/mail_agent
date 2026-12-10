@@ -1,0 +1,9 @@
+# Test overrides, merged over src/main/resources/application.yaml.
+mailagent:
+  # The bot never starts in tests: nothing may call the real Telegram API.
+  telegram:
+    enabled: false
+  # Placeholder so the agent context starts; the real Claude API is never called in tests.
+  agent:
+    anthropic:
+      api-key: test-key-not-real
