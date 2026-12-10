@@ -21,6 +21,10 @@ class MessageIdsTest {
         return IntStream.rangeClosed(from, to).mapToObj(i -> "<id" + i + "@x>").collect(Collectors.joining(" "));
     }
 
+    private static String idOfLength(int length) {
+        return "a".repeat(length - "@x".length()) + "@x";
+    }
+
     @Nested
     class Normalize {
 
@@ -50,6 +54,38 @@ class MessageIdsTest {
         @ValueSource(strings = {"   ", "<>", "< >", "<<>>", "N/A", "none", "(comment only)"})
         void returnsNullWhenThereIsNoId(String header) {
             assertThat(MessageIds.normalize(header)).isNull();
+        }
+
+        @Test
+        void keepsAnIdOfExactlyTheMaximumLength() {
+            String id = idOfLength(MessageIds.MAX_ID_LENGTH);
+
+            assertThat(MessageIds.normalize("<" + id + ">")).isEqualTo(id);
+        }
+
+        @Test
+        void dropsAnOverLongIdAndFallsBackToTheNextOne() {
+            String tooLong = idOfLength(MessageIds.MAX_ID_LENGTH + 1);
+
+            assertThat(MessageIds.normalize("<" + tooLong + ">")).isNull();
+            assertThat(MessageIds.normalize(tooLong)).isNull();
+            assertThat(MessageIds.normalize("<" + tooLong + "> <parent@x>")).isEqualTo("parent@x");
+        }
+
+        @Test
+        void measuresTheLimitInUtf8Bytes() {
+            String multiByte = "é".repeat(MessageIds.MAX_ID_LENGTH / 2) + "@x";
+
+            assertThat(multiByte).hasSizeLessThan(MessageIds.MAX_ID_LENGTH);
+            assertThat(MessageIds.normalize("<" + multiByte + ">")).isNull();
+        }
+
+        @Test
+        void appliesTheLimitAfterRemovingFoldingWhitespace() {
+            String id = idOfLength(MessageIds.MAX_ID_LENGTH);
+            String folded = "<" + id.substring(0, 500) + "\r\n " + id.substring(500) + ">";
+
+            assertThat(MessageIds.normalize(folded)).isEqualTo(id);
         }
     }
 
@@ -108,6 +144,14 @@ class MessageIdsTest {
         @ValueSource(strings = {"   ", "<> < >", "<<>>", "(nothing here)"})
         void isEmptyWhenThereAreNoIds(String header) {
             assertThat(MessageIds.parseReferences(header)).isEmpty();
+        }
+
+        @Test
+        void dropsOverLongIdsAndKeepsTheOthers() {
+            String tooLong = idOfLength(MessageIds.MAX_ID_LENGTH + 1);
+
+            assertThat(MessageIds.parseReferences("<a@x> <" + tooLong + "> " + tooLong + " <b@x>"))
+                    .containsExactly("a@x", "b@x");
         }
 
         @Test

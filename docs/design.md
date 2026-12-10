@@ -367,7 +367,9 @@ current UIDVALIDITY that are not on the server get `deleted_at`. Each folder is 
   mobile clients) and is conservative:
   - Forwards (detected by subject prefix) are never cut: the forwarded content is the message.
   - If cutting would leave nothing, the original text is kept.
-- **Thread headers:** angle brackets removed, trimmed, lower-cased; `References` keeps the last 50 ids.
+- **Thread headers:** angle brackets removed, trimmed, lower-cased; `References` keeps the last 50 ids. Ids longer
+  than 998 bytes (the RFC 5322 line limit) are dropped: a sender-controlled oversized id would exceed the B-tree
+  index row limit (~2.7 KB), fail the batch and stop the folder from ever syncing past it.
 - **Subject:** `subject_normalized` without reply/forward prefixes (EN, ES, CA, FR, DE, PT, IT) and `[TAG]`s.
 - **Addresses:** lower-cased and deduplicated.
 - **Safety for Postgres:** NUL characters removed; bodies truncated to 100,000 characters without splitting a
