@@ -3,6 +3,7 @@ package dev.perecollet.mailagent.sync.adapter.out.imap;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.mockito.Mockito.mock;
 
 import com.icegreen.greenmail.junit5.GreenMailExtension;
 import com.icegreen.greenmail.user.GreenMailUser;
@@ -60,7 +61,8 @@ class AngusMailServerReaderIT {
 
     private final AngusMailServerReader reader = new AngusMailServerReader(
             new MimeParser(new PdfTextExtractor(), new SyncSettings(50, Period.ofMonths(6), 100_000, 10_000_000, Duration.ofDays(7), Duration.ofDays(30))),
-            new ImapSettings(Duration.ofSeconds(10)));
+            // GreenMail serves plain IMAP without STARTTLS
+            ImapSettings.withoutStartTlsForTestsOnly(Duration.ofSeconds(10)));
 
     /** UIDs of the seeded plain text, HTML and PDF messages, as seen by an independent connection. */
     private List<Long> uids;
@@ -106,6 +108,17 @@ class AngusMailServerReaderIT {
         StringWriter stackTrace = new StringWriter();
         thrown.printStackTrace(new PrintWriter(stackTrace));
         assertThat(stackTrace.toString()).doesNotContain(LOGIN, "wrong-invented-password", PASSWORD);
+    }
+
+    @Test
+    void productionSettingsRefuseAServerWithoutStartTls() {
+        AngusMailServerReader productionReader =
+                new AngusMailServerReader(mock(MimeParser.class), new ImapSettings(Duration.ofSeconds(10)));
+
+        Throwable thrown = catchThrowable(() -> productionReader.open(account(PASSWORD)));
+
+        // GreenMail's plain IMAP does not offer STARTTLS, so the connection fails before the login is sent
+        assertThat(thrown).isInstanceOf(MailServerException.class);
     }
 
     @Test
