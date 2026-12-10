@@ -500,6 +500,57 @@ class MimeParserTest {
     }
 
     @Test
+    void oneMalformedRecipientKeepsTheValidOnes() throws Exception {
+        StubMessage mime = raw(
+                """
+                To: First <first@example.com>, not an address, second@example.com
+                Cc: "Doe, Jane" <jane@example.com>, "unterminated <broken@example.com, copy@example.com""",
+                "body");
+
+        FetchedMessage message = parser.parse(1, mime);
+
+        assertThat(message.toAddresses()).containsExactly("first@example.com", "second@example.com");
+        assertThat(message.ccAddresses()).containsExactly("jane@example.com", "copy@example.com");
+    }
+
+    @Test
+    void keepsTheValidMembersOfAGroupRecipient() throws Exception {
+        StubMessage mime = raw("To: Team: one@example.com, @@bad, two@example.com;, solo@example.com", "body");
+
+        assertThat(parser.parse(1, mime).toAddresses())
+                .containsExactly("one@example.com", "two@example.com", "solo@example.com");
+    }
+
+    @Test
+    void keepsLocalAndNonAsciiRecipientsThatStrictValidationWouldReject() throws Exception {
+        StubMessage mime = raw("To: root, a@@example..com, plain@example.com", "body");
+
+        assertThat(parser.parse(1, mime).toAddresses())
+                .containsExactly("root", "a@@example..com", "plain@example.com");
+        assertThat(MimeParser.isPlausibleAddress("josé@ejemplo.example")).isTrue();
+        assertThat(MimeParser.isPlausibleAddress("not an address")).isFalse();
+        assertThat(MimeParser.isPlausibleAddress("@example.com")).isFalse();
+    }
+
+    @Test
+    void joinsRepeatedRecipientHeadersAndIgnoresEmptyOnes() throws Exception {
+        StubMessage mime = raw("To: one@example.com\nTo: two@example.com\nCc: ", "body");
+
+        FetchedMessage message = parser.parse(1, mime);
+
+        assertThat(message.toAddresses()).containsExactly("one@example.com", "two@example.com");
+        assertThat(message.ccAddresses()).isEmpty();
+    }
+
+    @Test
+    void splitsAnAddressListOnlyAtSeparatingCommas() {
+        assertThat(MimeParser.splitAddressList(
+                        "\"Doe, Jane\" <jane@example.com>, a@example.com (Work, home), <b,c@example.com>,, "))
+                .containsExactly(
+                        "\"Doe, Jane\" <jane@example.com>", "a@example.com (Work, home)", "<b,c@example.com>");
+    }
+
+    @Test
     void ignoresPartsNestedTooDeeplyAndStillReadsTheShallowOnes() throws Exception {
         MimeMultipart nested = new MimeMultipart("mixed");
         nested.addBodyPart(file("buried.zip", "application/zip", new byte[] {1}));

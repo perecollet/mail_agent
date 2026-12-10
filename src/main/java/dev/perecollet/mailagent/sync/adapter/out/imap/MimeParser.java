@@ -14,6 +14,7 @@ import jakarta.mail.MessagingException;
 import jakarta.mail.Multipart;
 import jakarta.mail.Part;
 import jakarta.mail.StoreClosedException;
+import jakarta.mail.internet.AddressException;
 import jakarta.mail.internet.ContentType;
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeUtility;
@@ -116,8 +117,8 @@ public class MimeParser {
                 reader.header(message, "References"),
                 from == null ? null : from.getAddress(),
                 from == null ? null : from.getPersonal(),
-                reader.read("to", () -> addresses(message.getRecipients(Message.RecipientType.TO)), List.of()),
-                reader.read("cc", () -> addresses(message.getRecipients(Message.RecipientType.CC)), List.of()),
+                reader.read("to", () -> recipients(message, "To"), List.of()),
+                reader.read("cc", () -> recipients(message, "Cc"), List.of()),
                 reader.read("subject", message::getSubject, null),
                 reader.read("seen flag", () -> message.isSet(Flags.Flag.SEEN), false),
                 reader.read("labels", () -> isProviderImportant(message), false),
@@ -150,25 +151,110 @@ public class MimeParser {
                 .orElse(null);
     }
 
-    /** Address strings as found, including the members of group addresses. */
-    private static List<String> addresses(Address[] addresses) throws MessagingException {
-        List<String> result = new ArrayList<>();
-        if (addresses == null) {
-            return result;
+    /**
+     * Plausible addresses of a recipient header ({@code To} or {@code Cc}), including the members of group addresses.
+     * Parsed leniently so that one malformed address drops only itself: the header is parsed as a whole when
+     * possible, otherwise address by address, and only what cannot be an address is left out
+     * (see {@link #isPlausibleAddress}).
+     */
+    static List<String> recipients(Part part, String headerName) throws MessagingException {
+        String[] values = part.getHeader(headerName);
+        if (values == null || values.length == 0) {
+            return List.of();
         }
-        for (Address address : addresses) {
-            if (address instanceof InternetAddress internetAddress) {
-                if (internetAddress.isGroup()) {
-                    InternetAddress[] members = internetAddress.getGroup(false);
-                    if (members != null) {
-                        result.addAll(addresses(members));
-                    }
-                } else if (internetAddress.getAddress() != null && !internetAddress.getAddress().isBlank()) {
-                    result.add(internetAddress.getAddress());
+        String value = MimeUtility.unfold(String.join(",", values));
+        if (value.isBlank()) {
+            return List.of();
+        }
+        List<String> result = new ArrayList<>();
+        try {
+            addValid(InternetAddress.parseHeader(value, false), result);
+        } catch (AddressException e) {
+            for (String piece : splitAddressList(value)) {
+                try {
+                    addValid(InternetAddress.parseHeader(piece, false), result);
+                } catch (AddressException malformed) {
+                    // this address alone is dropped
                 }
             }
         }
         return result;
+    }
+
+    private static void addValid(InternetAddress[] addresses, List<String> result) {
+        for (InternetAddress address : addresses) {
+            try {
+                if (address.isGroup()) {
+                    InternetAddress[] members = address.getGroup(false);
+                    if (members != null) {
+                        addValid(members, result);
+                    }
+                } else if (isPlausibleAddress(address.getAddress())) {
+                    result.add(address.getAddress());
+                }
+            } catch (AddressException malformed) {
+                // this group alone is dropped
+            }
+        }
+    }
+
+    /**
+     * Deliberately looser than {@link InternetAddress#validate()}: an address that strict validation rejects but a
+     * mail client would still show, such as a local user without a domain or a non-ASCII (EAI) address, is kept,
+     * because a recipient that disappears could stop matching a protected address (design D6). Only what cannot be
+     * a single address is dropped: blanks, whitespace, control or delimiter characters, or an empty side of the
+     * {@code @}.
+     */
+    static boolean isPlausibleAddress(String address) {
+        if (address == null || address.isEmpty() || address.startsWith("@") || address.endsWith("@")) {
+            return false;
+        }
+        return address.codePoints().noneMatch(c -> Character.isWhitespace(c) || Character.isISOControl(c)
+                || c == '<' || c == '>' || c == ',' || c == '"' || c == ';' || c == ':');
+    }
+
+    /**
+     * Splits an address list at the commas that separate addresses, ignoring those inside quoted strings, angle
+     * brackets and comments. Group syntax is not tracked: in a header too broken to parse as a whole, a group's
+     * members may come out as separate pieces or be dropped.
+     */
+    static List<String> splitAddressList(String value) {
+        List<String> pieces = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean quoted = false;
+        boolean escaped = false;
+        int angle = 0;
+        int comment = 0;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (escaped) {
+                escaped = false;
+            } else if (c == '\\' && (quoted || comment > 0)) {
+                escaped = true;
+            } else if (c == '"' && comment == 0) {
+                quoted = !quoted;
+            } else if (!quoted) {
+                switch (c) {
+                    case '(' -> comment++;
+                    case ')' -> comment = Math.max(0, comment - 1);
+                    case '<' -> angle += comment == 0 ? 1 : 0;
+                    case '>' -> angle = comment == 0 ? Math.max(0, angle - 1) : angle;
+                    case ',' -> {
+                        if (angle == 0 && comment == 0) {
+                            pieces.add(current.toString());
+                            current.setLength(0);
+                            continue;
+                        }
+                    }
+                    default -> {
+                        // part of the current address
+                    }
+                }
+            }
+            current.append(c);
+        }
+        pieces.add(current.toString());
+        return pieces.stream().map(String::strip).filter(piece -> !piece.isEmpty()).toList();
     }
 
     /** What the walk over the MIME tree collects. */
