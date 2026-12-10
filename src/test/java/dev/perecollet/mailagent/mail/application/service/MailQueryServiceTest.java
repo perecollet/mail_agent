@@ -34,6 +34,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
+import java.util.stream.LongStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
@@ -243,43 +244,76 @@ class MailQueryServiceTest {
 
     @Test
     void threadRedactsEachMessageIndividually() {
-        when(repository.findThread(eq(2L), anyInt())).thenReturn(List.of(plain(1), protectedRow(2), plain(3)));
+        when(repository.findThread(eq(2L), anyInt())).thenReturn(List.of(plain(1), plain(2), protectedRow(3)));
 
         ThreadView thread = service.getThread(2).orElseThrow();
 
         assertThat(thread.truncated()).isFalse();
         assertThat(thread.messages()).satisfiesExactly(
                 v -> assertThat(v).isInstanceOf(EmailSummary.class),
-                v -> assertThat(v).isInstanceOf(ProtectedEmail.class),
-                v -> assertThat(v).isInstanceOf(EmailSummary.class));
+                v -> assertThat(v).isInstanceOf(EmailSummary.class),
+                v -> assertThat(v).isInstanceOf(ProtectedEmail.class));
     }
 
     @Test
-    void threadOfTwentyOneMessagesIsTruncatedToTwenty() {
+    void aProtectedAnchorYieldsOnlyItselfEvenWithOtherMessagesInTheThread() {
+        when(repository.findThread(eq(2L), anyInt())).thenReturn(List.of(plain(1), protectedRow(2), plain(3)));
+
+        ThreadView thread = service.getThread(2).orElseThrow();
+
+        assertThat(thread.truncated()).isFalse();
+        assertThat(thread.messages()).singleElement().isInstanceOf(ProtectedEmail.class);
+        assertThat(thread.messages().get(0).id()).isEqualTo(2);
+    }
+
+    @Test
+    void aThreadWithoutTheAnchorIsEmpty() {
+        when(repository.findThread(eq(5L), anyInt())).thenReturn(List.of(plain(1), plain(2)));
+
+        assertThat(service.getThread(5)).isEmpty();
+    }
+
+    private static List<EmailRow> rows(int count) {
         List<EmailRow> rows = new ArrayList<>();
-        for (int i = 1; i <= 21; i++) {
+        for (int i = 1; i <= count; i++) {
             rows.add(plain(i));
         }
-        when(repository.findThread(1, 21)).thenReturn(rows);
+        return rows;
+    }
+
+    @Test
+    void threadOfTwentyOneMessagesDropsTheOldestNonAnchorRowAndKeepsTheRestOldestFirst() {
+        when(repository.findThread(10, 21)).thenReturn(rows(21));
+
+        ThreadView thread = service.getThread(10).orElseThrow();
+
+        assertThat(thread.truncated()).isTrue();
+        assertThat(thread.messages()).extracting(EmailView::id)
+                .containsExactlyElementsOf(LongStream.rangeClosed(2, 21).boxed().toList());
+    }
+
+    @Test
+    void anAnchorThatIsTheOldestRowIsKeptWhenTheThreadIsTruncated() {
+        when(repository.findThread(1, 21)).thenReturn(rows(21));
 
         ThreadView thread = service.getThread(1).orElseThrow();
 
         assertThat(thread.truncated()).isTrue();
         assertThat(thread.messages()).hasSize(20);
+        assertThat(thread.messages()).extracting(EmailView::id)
+                .containsExactlyElementsOf(Stream.concat(Stream.of(1L), LongStream.rangeClosed(3, 21).boxed())
+                        .toList());
     }
 
     @Test
     void threadOfTwentyMessagesIsNotTruncated() {
-        List<EmailRow> rows = new ArrayList<>();
-        for (int i = 1; i <= 20; i++) {
-            rows.add(plain(i));
-        }
-        when(repository.findThread(1, 21)).thenReturn(rows);
+        when(repository.findThread(1, 21)).thenReturn(rows(20));
 
         ThreadView thread = service.getThread(1).orElseThrow();
 
         assertThat(thread.truncated()).isFalse();
         assertThat(thread.messages()).hasSize(20);
+        assertThat(thread.messages().get(0).id()).isEqualTo(1);
     }
 
     @Test

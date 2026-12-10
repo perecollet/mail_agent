@@ -30,6 +30,23 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  */
 public class JdbcEmailQueryRepository implements EmailQueryRepository {
 
+    private static final String FIND_EMAIL = """
+            SELECT %s,
+                   %s,
+                   %s
+              FROM email e
+             WHERE e.id = :id AND e.deleted_at IS NULL
+            """.formatted(EmailSql.COLUMNS, EmailSql.FULL_BODY, EmailSql.SIGNALS);
+
+    private static final String FIND_ATTACHMENTS = """
+            SELECT a.id, a.email_id, coalesce(a.file_name, '(unnamed)') AS file_name,
+                   a.content_type, coalesce(a.size_bytes, 0) AS size_bytes
+              FROM email_attachment a
+              JOIN email e ON e.id = a.email_id AND e.deleted_at IS NULL
+             WHERE a.email_id = :emailId AND NOT a.is_inline
+             ORDER BY a.id
+            """;
+
     private final JdbcClient jdbc;
     private final List<String> ownAddresses;
 
@@ -54,19 +71,48 @@ public class JdbcEmailQueryRepository implements EmailQueryRepository {
         return jdbc.sql(query.sql()).params(query.params()).query(JdbcEmailQueryRepository::mapRow).list();
     }
 
+    /** A deleted email is unknown. The body is returned whole; the service cuts it. */
     @Override
     public Optional<EmailRow> findEmail(long id) {
-        throw new UnsupportedOperationException("findEmail: not implemented yet (#26)");
+        return jdbc.sql(FIND_EMAIL)
+                .param("id", id)
+                .param("own", ownAddresses.toArray(String[]::new))
+                .query(JdbcEmailQueryRepository::mapRow)
+                .optional();
     }
 
+    /** Non-inline attachments of a live email, whatever their extraction status, in part order of ingestion. */
     @Override
     public List<AttachmentRow> findAttachments(long emailId) {
-        throw new UnsupportedOperationException("findAttachments: not implemented yet (#26)");
+        return jdbc.sql(FIND_ATTACHMENTS)
+                .param("emailId", emailId)
+                .query((rs, rowNum) -> new AttachmentRow(
+                        rs.getLong("id"),
+                        rs.getLong("email_id"),
+                        rs.getString("file_name"),
+                        rs.getString("content_type"),
+                        rs.getLong("size_bytes")))
+                .list();
     }
 
+    /**
+     * By headers; when they find nothing but the seed, by normalized subject (design §6.1). The seed plus the
+     * newest other messages, {@code max} in all, oldest first.
+     */
     @Override
     public List<EmailRow> findThread(long emailId, int max) {
-        throw new UnsupportedOperationException("findThread: not implemented yet (#26)");
+        if (max < 1) {
+            throw new IllegalArgumentException("max must be positive");
+        }
+        List<EmailRow> rows = query(ThreadSql.byHeaders(emailId, max, ownAddresses));
+        if (rows.size() == 1 && rows.getFirst().id() == emailId) {
+            rows = query(ThreadSql.bySubject(emailId, max, ownAddresses));
+        }
+        return rows;
+    }
+
+    private List<EmailRow> query(ThreadSql thread) {
+        return jdbc.sql(thread.sql()).params(thread.params()).query(JdbcEmailQueryRepository::mapRow).list();
     }
 
     @Override

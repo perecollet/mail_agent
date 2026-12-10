@@ -76,9 +76,9 @@ dev.perecollet.mailagent
 │   │   ├── port/out/  EmailQueryRepository, EmailRow, AttachmentRow
 │   │   └── service/   MailQueryService
 │   └── adapter/out/persistence/
-│       └── JdbcEmailQueryRepository, SearchSql (search query builder); until #26–#28 only `search` is
-│           implemented: findEmail, findAttachments, findThread (#26), findUnanswered (#27) and findDay (#28)
-│           throw UnsupportedOperationException while the MailQueryService bean is live (nothing calls them yet)
+│       └── JdbcEmailQueryRepository, EmailSql (shared columns, signals, D5 dedup), SearchSql, ThreadSql;
+│           findUnanswered (#27) and findDay (#28) throw UnsupportedOperationException until implemented,
+│           while the MailQueryService bean is live (nothing calls them yet)
 │
 ├── sync/                              IMAP → Postgres ingestion (no AI)
 │   ├── domain/
@@ -207,7 +207,9 @@ is protected by any protected `To` or `Cc` recipient. An email without a sender 
 email is returned in the redacted form of §7.1. `MailQueryService` decides it per email, in every result,
 through one method (`get_email` uses the same check and then does not even read the attachments). Filters run
 in the database before redaction, so a protected email that matches a search reveals only that a matching email
-exists (id, date, account). Residual risk: the content filters (`from`, `to`, `subject`, `text`) are chosen by the
+exists (id, date, account). `get_thread` on a protected email returns that email alone (as §7.1), without the
+surrounding messages, whose subjects or snippets could reveal it; other protected messages in a thread are
+redacted one by one. Residual risk: the content filters (`from`, `to`, `subject`, `text`) are chosen by the
 model, so repeated queries could use a protected email as an oracle and learn whether it matches a given term.
 Excluding protected rows from content filters in SQL is planned: see #67.
 
@@ -419,8 +421,24 @@ An applied migration is never edited: every change is a new `V<n>__<description>
   `Endesa Energía XXI <no-reply@endesa.es>`).
 - **Arrays:** use `references_ids @> ARRAY[:id]`, not `:id = ANY(references_ids)`: only the first form uses the
   GIN index (checked with `EXPLAIN`).
-- **Threads:** recursive CTE over `message_id`, `in_reply_to` and `references_ids`, across accounts. Fallback
-  when headers are missing: `subject_normalized` within ±30 days.
+- **Threads** (`ThreadSql`), across accounts:
+  - *Headers:* a recursive CTE collects Message-IDs starting from the seed's `message_id`, `in_reply_to` and
+    `references_ids`, and adds those of every live email whose `message_id`, `in_reply_to` or `references_ids`
+    (`@>`, GIN) contains a collected id: three index-backed branches, each following at most the 100 newest rows
+    per id (fan-out cap; ids reachable only through older rows beyond the cap are not collected, which only
+    matters for mailing-list-sized threads). `UNION` drops ids already seen, so header cycles and self-replies
+    terminate. The thread is the seed plus every live email whose `message_id` was collected (joined through the
+    `message_id` index). A reply without its own Message-ID is therefore not found from other messages.
+  - *Subject fallback,* only when headers find nothing but the seed: same `lower(subject_normalized)` (non-empty),
+    `received_at` within ±720 hours of the seed (an exact interval, independent of time zone and DST), not a
+    newsletter (`has_list_unsubscribe`; the seed itself always stays), and at least one shared participant
+    (from/To/Cc) who is not the user. No index serves `lower(subject_normalized)`, so this is a scan; acceptable
+    at this size.
+  - Both deduplicate (D5) preferring the seed's own copy and return, oldest first, the seed (always) plus the
+    newest other messages, `max` rows in all. A deleted seed gives no thread; deleted emails are never members, but their headers in other emails'
+    `references_ids` still link the chain.
+- **`get_email`:** a deleted email is unknown. Attachments: non-inline parts of a live email, any extraction
+  status, in ingestion order; a missing name becomes `(unnamed)`, a missing size 0.
 - **Unanswered:** `OUTBOUND` emails with no later `INBOUND` email referencing them in `in_reply_to` or
   `references_ids`.
 - **Search** (`SearchSql`): one constant SQL fragment per given filter, user text only as bind parameters.
@@ -446,7 +464,7 @@ Descriptions are in English; the reply language is set by the system prompt.
 |---|---|---|
 | `search_emails` | `account?`, `from?`, `to?`, `subject?`, `text?`, `direction?`, `since?`, `until?`, `unread_only?`, `has_attachments?`, `limit` (1–25, default 10) | Summaries: id, account, direction, sender, up to 3 recipients, subject, local date, read, has attachments, 200-char snippet |
 | `get_email` | `id` | Headers, `body_stripped` truncated to 4,000 chars, attachments (id, name, type, size) |
-| `get_thread` | `email_id` | Messages oldest first (max 20) with direction and 500-char snippet |
+| `get_thread` | `email_id` | The requested email and the most recent others (20 in all), oldest first, with direction and 500-char snippet; `truncated` when older ones were left out |
 | `find_unanswered` | `since?` (default −14 days), `until?`, `account?`, `to?`, `min_age_hours?`, `limit` | Sent emails without a reply, with days waiting |
 | `get_day_digest` | `date`, `account?`, `max_important` | Totals, important emails with snippet, the rest grouped by sender with counts |
 
@@ -460,8 +478,11 @@ summarize: it returns compact material and the model writes the summary.
   syntax (`"exact phrase"`, `-term`, `or`) over subject, sender,
   body and attachment text, accent-insensitive. All given filters must match.
 - `limit` and `max_important` are 1–25, default 10; out-of-range values are rejected, not clamped.
-- `get_thread` asks for 21 rows and returns at most 20 with `truncated: true` when there were more; each message
-  is redacted on its own, so a thread can mix summaries and protected emails.
+- `get_thread` asks for 21 rows (the requested email plus the most recent others, oldest first); with 21 it drops
+  the oldest row that is not the requested email and sets `truncated: true`, so the model sees the requested
+  email and the most recent others, 20 in all, oldest first. If the requested email is protected, the thread is
+  that email alone (D6). Otherwise each message is redacted on its own, so a thread can mix summaries and
+  protected emails.
 - `find_unanswered` reports whole days waiting (floored, never negative), measured from the clock.
 - `get_day_digest` counts every email in its totals, protected ones included. Important emails (D7) are listed up
   to `max_important`, most recent first, keeping the most recent ones (the total counts all of them). Other received emails are grouped by sender address,

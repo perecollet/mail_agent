@@ -86,15 +86,26 @@ public class MailQueryService implements SearchEmails, GetEmail, GetThread, Find
     @Override
     public Optional<ThreadView> getThread(long emailId) {
         List<EmailRow> rows = repository.findThread(emailId, ThreadView.MAX_MESSAGES + 1);
-        if (rows.isEmpty()) {
+        Optional<EmailRow> anchor = rows.stream().filter(row -> row.id() == emailId).findFirst();
+        if (anchor.isEmpty()) {
+            // unknown email; the repository always returns the anchor otherwise, so fail closed
             return Optional.empty();
         }
-        boolean truncated = rows.size() > ThreadView.MAX_MESSAGES;
-        List<EmailView> messages = rows.stream()
-                .limit(ThreadView.MAX_MESSAGES)
-                .map(row -> summaryOrProtected(row, THREAD_SNIPPET_CHARS))
-                .toList();
-        return Optional.of(new ThreadView(messages, truncated));
+        if (isProtected(anchor.get())) {
+            // replies (their subjects, senders, snippets) would reveal a protected email: show it alone
+            return Optional.of(new ThreadView(List.of(protectedEmail(anchor.get())), false));
+        }
+        // the repository returns the anchor plus the newest rows, oldest first: drop the oldest non-anchor rows
+        int excess = Math.max(0, rows.size() - ThreadView.MAX_MESSAGES);
+        List<EmailView> messages = new ArrayList<>();
+        for (EmailRow row : rows) {
+            if (excess > 0 && row.id() != emailId) {
+                excess--;
+                continue;
+            }
+            messages.add(summaryOrProtected(row, THREAD_SNIPPET_CHARS));
+        }
+        return Optional.of(new ThreadView(messages, rows.size() > ThreadView.MAX_MESSAGES));
     }
 
     @Override
