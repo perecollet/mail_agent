@@ -107,12 +107,14 @@ dev.perecollet.mailagent
 │   ├── domain/
 │   │   ├── AgentRun, RunStatus, TokenUsage, CostCalculator, ModelPricing (USD per million tokens)
 │   │   ├── Conversation, Turn
+│   │   ├── AgentReply                 answer + references, or BUDGET_EXCEEDED / FAILED without text
 │   │   └── ReplyReferences            extracts and validates [[mail:ID]] / [[att:ID]]
 │   ├── application/
 │   │   ├── port/in/   AskAgent
 │   │   ├── port/out/  LlmClient (+ LlmRequest, LlmMessage, ContentBlock, ToolDefinition, LlmResponse, LlmException),
 │   │   │              ConversationRepository, RunRepository (+ ToolCallAudit: one agent_tool_call row)
-│   │   ├── service/   AgentService    (loop, iteration cap, daily budget)
+│   │   ├── service/   AgentService    (loop, iteration cap, daily budget), AgentSettings, SystemPrompt,
+│   │   │              ReturnedIds (email/attachment ids the tools returned in a run)
 │   │   └── tools/     ToolRegistry, MailTool (interface), MailTools (the full set, in order) and one class
 │   │                  per tool; SchemaValidator, ToolArguments, ToolDefinition, ToolResult, ToolException,
 │   │                  EmailJson (§7.1)
@@ -598,6 +600,23 @@ question → check daily budget
         → store USER and ASSISTANT turns, return AgentReply(text, references)
 ```
 
+- **Budget, runs and audit:** the budget is checked once, before the first call, against the cost of the runs
+  started since midnight in `mailagent.timezone`; a refused run is stored as `BUDGET_EXCEEDED`, without opening a
+  conversation. A run that starts below the budget can overshoot it by at most `max-iterations` + 1 calls. The run is stored
+  before the first call and after every call (tokens and cost accumulated), so a crash never hides spend, and each
+  call is logged with its stop reason, tokens and cost. Every tool call is audited in `agent_tool_call` (iteration,
+  input, number of emails and characters returned, duration, generic error).
+- **Last call without tools:** the API rejects `tool_use` blocks in a request without tool definitions, so for that
+  call the run's tool calls and results are sent as text blocks, results marked as untrusted data, followed by an
+  instruction to answer with what it has.
+- **Failures:** an `LlmException` or any unexpected error ends the run as `FAILED` with a generic message
+  (tokens and cost already spent are kept) and no turn is stored; so does a final reply without text. The caller
+  gets `AgentReply` with status `FAILED` and no text, and tells the user in its own words; `ask` never throws for a
+  failed call or store. A reply cut at `max-tokens` (or a refusal) that has text is still the answer: its status is
+  logged, and a half-written citation is left as plain text, never a reference.
+- **History** sends the last `history-turns` turns, dropping a leading assistant turn so the conversation starts
+  with a user message. The assistant turn stores the model's raw answer, citations included, so a follow-up can
+  re-fetch a cited email by id; citations are only accepted when a tool returns that id again in the new run.
 - **Tool errors** go back to the model as `tool_result` with `is_error: true` and a generic message (no stack
   traces), so it can correct its arguments.
 - **Prompt caching:** `cache_control` on the system prompt and on the last tool definition. Cost is computed
