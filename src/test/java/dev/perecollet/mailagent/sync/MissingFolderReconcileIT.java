@@ -6,6 +6,8 @@ import com.icegreen.greenmail.junit5.GreenMailExtension;
 import com.icegreen.greenmail.user.GreenMailUser;
 import com.icegreen.greenmail.util.ServerSetupTest;
 import dev.perecollet.mailagent.TestcontainersConfiguration;
+import dev.perecollet.mailagent.sync.adapter.out.imap.GreenMailImapSettings;
+import dev.perecollet.mailagent.sync.adapter.out.imap.ImapSettings;
 import dev.perecollet.mailagent.sync.application.port.in.ReconcileMailbox;
 import dev.perecollet.mailagent.sync.application.port.in.SyncMailbox;
 import dev.perecollet.mailagent.sync.domain.MailAccount;
@@ -34,6 +36,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.convention.TestBean;
 
 /**
  * Design §5.4 end to end: a configured folder deleted by another client is reconciled only after three consecutive
@@ -63,6 +66,14 @@ class MissingFolderReconcileIT {
         registry.add("mailagent.accounts[0].password", () -> PASSWORD);
         registry.add("mailagent.accounts[0].addresses", () -> ADDRESS);
         registry.add("mailagent.accounts[0].folders", () -> "INBOX," + ARCHIVE);
+    }
+
+    /** GreenMail serves plain IMAP without STARTTLS, which production settings refuse. */
+    @TestBean
+    private ImapSettings imapSettings;
+
+    static ImapSettings imapSettings() {
+        return GreenMailImapSettings.withoutStartTls();
     }
 
     @Autowired
