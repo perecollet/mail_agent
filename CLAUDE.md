@@ -114,15 +114,24 @@ adapter/out/<tech>/         implements out ports (imap, persistence, anthropic)
 
 ## Development workflow
 
-Work one ticket at a time. For each ticket:
+### Planning (once per phase)
 
-1. **ticket-generator**: read `docs/design.md` and the current code, find the next unimplemented piece
-   in phase order (sync → agent → telegram → deployment) and write one small ticket: goal, files,
-   acceptance criteria, tests. Show it to me and wait for my OK before writing code.
-2. **architecture-guardian**: only when the ticket creates packages, ports, adapters or migrations,
-   check the plan against `docs/design.md` §3–4 before implementing.
-3. Implement on a new branch (`feat/…`, `test/…`…), tests included.
-4. **test-runner**: run `./mvnw verify`.
-5. **debugger**: if anything fails, find the root cause and fix it; back to step 4.
-6. **code-reviewer**: review the full diff against `CLAUDE.md` and `docs/design.md`; fix what it finds.
-7. Commit with Conventional Commits, push the branch and open a PR. Stop and give me the PR link.
+1. **ticket-generator**: read `docs/design.md` and the current code, and create the GitHub issues for the
+   next phase in order (sync → agent → telegram → deployment): goal, files, acceptance criteria, tests,
+   `blocked-by` and `parallel-safe`. Show me the summary table and wait for my OK before any code is written.
+
+### Implementation (one issue per fresh context)
+
+Each issue runs in a fresh context: a new session, or a new subagent per issue when I ask you to work
+through several. For each issue:
+
+1. Read the issue. If it creates packages, ports, adapters or migrations, write a short plan first and
+   check it against `docs/design.md` §3–4.
+2. Create the branch (`feat/…`, `test/…`…) from `main`, or from the blocking issue's branch if that one
+   is not merged yet.
+3. Implement, tests included.
+4. **test-runner**: run `./mvnw verify`. Fix the failures yourself and run it again until it is green.
+5. **reviewer**: review the full diff against `CLAUDE.md` and `docs/design.md`. Fix every BLOQUEANTE
+   finding; fix RIESGO findings when the fix is small, otherwise list them in the PR description.
+6. Commit with Conventional Commits, push the branch and open a PR with `Closes #N`. Give me the PR link.
+   If I asked for several issues, move on to the next one; otherwise stop.
