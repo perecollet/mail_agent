@@ -18,11 +18,18 @@ public interface EmailQueryRepository {
     /** Matching emails, newest first, at most {@code criteria.limit()}. */
     List<EmailRow> search(SearchCriteria criteria, ZoneId zone);
 
+    /** The email with its whole stripped body; empty if unknown or deleted. */
     Optional<EmailRow> findEmail(long id);
 
+    /** Non-inline attachments of a live email, in ingestion order; empty if unknown or deleted. */
     List<AttachmentRow> findAttachments(long emailId);
 
-    /** The thread of {@code emailId}, oldest first, at most {@code max} rows; empty if the email does not exist. */
+    /**
+     * The thread of {@code emailId}, oldest first: the email itself, always, plus the newest other messages of
+     * the thread, {@code max} rows in all. Empty if the email does not exist or is deleted.
+     *
+     * @throws IllegalArgumentException if {@code max} is not positive
+     */
     List<EmailRow> findThread(long emailId, int max);
 
     /**

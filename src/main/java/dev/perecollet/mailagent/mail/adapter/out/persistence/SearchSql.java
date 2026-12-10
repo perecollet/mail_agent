@@ -40,31 +40,7 @@ record SearchSql(String sql, Map<String, Object> params) {
     static final String UNTIL = "e.received_at < :untilExclusive";
     static final String NOT_DELETED = "e.deleted_at IS NULL";
 
-    private static final String TEMPLATE = """
-            SELECT e.id, e.account_id, e.direction, e.from_address, e.from_name, e.to_addresses, e.cc_addresses,
-                   e.subject, e.received_at, e.is_seen, e.has_attachments,
-                   left(e.body_stripped, 500) AS body_stripped, e.body_truncated,
-                   e.is_provider_important, e.has_list_unsubscribe,
-                   (e.to_addresses && CAST(:own AS text[])) AS direct_recipient,
-                   (e.from_address IS NOT NULL AND EXISTS (
-                       SELECT 1 FROM email o
-                        WHERE o.direction = 'OUTBOUND' AND o.deleted_at IS NULL
-                          AND o.to_addresses @> ARRAY[e.from_address])) AS known_correspondent
-              FROM (
-                  SELECT * FROM (
-                      SELECT DISTINCT ON (e.message_id, CASE WHEN e.message_id IS NULL THEN e.id END)
-                             e.id, e.account_id, e.direction, e.from_address, e.from_name, e.to_addresses,
-                             e.cc_addresses, e.subject, e.received_at, e.is_seen, e.has_attachments,
-                             e.body_stripped, e.body_truncated, e.is_provider_important, e.has_list_unsubscribe
-                        FROM email e
-                       WHERE %s
-                       ORDER BY e.message_id, CASE WHEN e.message_id IS NULL THEN e.id END, e.id
-                  ) d
-                  ORDER BY d.received_at DESC, d.id DESC
-                  LIMIT :limit
-              ) e
-             ORDER BY e.received_at DESC, e.id DESC
-            """;
+    static final int SNIPPET_SOURCE_CHARS = 500;
 
     SearchSql {
         Objects.requireNonNull(sql, "sql");
@@ -78,7 +54,13 @@ record SearchSql(String sql, Map<String, Object> params) {
         List<String> filters = buildFilters(criteria, zone, params);
         params.put("own", ownAddresses.toArray(String[]::new));
         params.put("limit", criteria.limit());
-        return new SearchSql(TEMPLATE.formatted(String.join("\n                         AND ", filters)), params);
+        String sql = EmailSql.deduplicatedPage("", EmailSql.bodyLeft(SNIPPET_SOURCE_CHARS),
+                String.join("\n                         AND ", filters),
+                "e.id",
+                "d.received_at DESC, d.id DESC",
+                ":limit",
+                "e.received_at DESC, e.id DESC");
+        return new SearchSql(sql, params);
     }
 
     /** One fragment per filter, always starting with the deleted-row exclusion. */

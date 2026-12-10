@@ -20,6 +20,7 @@ final class EmailFixture {
     private final Map<String, Long> folders = new HashMap<>();
     private long uid;
     private long messageCounter;
+    private long partCounter;
 
     EmailFixture(JdbcClient jdbc) {
         this.jdbc = jdbc;
@@ -31,10 +32,15 @@ final class EmailFixture {
         folders.clear();
         uid = 0;
         messageCounter = 0;
+        partCounter = 0;
     }
 
     Email email(String subject) {
         return new Email(subject);
+    }
+
+    Attachment attachment(long emailId) {
+        return new Attachment(emailId);
     }
 
     private long folderId(String account, String name) {
@@ -57,6 +63,9 @@ final class EmailFixture {
         private String folder = "INBOX";
         private String messageId;
         private boolean noMessageId;
+        private String inReplyTo;
+        private List<String> references = List.of();
+        private String subjectNormalized;
         private Direction direction = Direction.INBOUND;
         private String fromAddress = "sender@example.org";
         private String fromName;
@@ -93,6 +102,22 @@ final class EmailFixture {
 
         Email noMessageId() {
             this.noMessageId = true;
+            return this;
+        }
+
+        Email inReplyTo(String id) {
+            this.inReplyTo = id;
+            return this;
+        }
+
+        Email references(String... ids) {
+            this.references = List.of(ids);
+            return this;
+        }
+
+        /** Value of {@code subject_normalized}, used by the thread fallback. */
+        Email subjectNormalized(String value) {
+            this.subjectNormalized = value;
             return this;
         }
 
@@ -168,11 +193,11 @@ final class EmailFixture {
             long folderId = folderId(account, folder);
             String id = noMessageId ? null : messageId != null ? messageId : "msg-" + (++messageCounter) + "@example.com";
             return jdbc.sql("""
-                    INSERT INTO email (account_id, folder_id, uid_validity, uid, message_id, direction,
+                    INSERT INTO email (account_id, folder_id, uid_validity, uid, message_id, in_reply_to, references_ids, subject_normalized, direction,
                                        from_address, from_name, to_addresses, cc_addresses, subject, received_at,
                                        is_seen, is_provider_important, has_list_unsubscribe, has_attachments,
                                        body_stripped, body_truncated, attachment_text, deleted_at)
-                    VALUES (:account, :folderId, 1, :uid, :messageId, :direction,
+                    VALUES (:account, :folderId, 1, :uid, :messageId, :inReplyTo, CAST(:references AS text[]), :subjectNormalized, :direction,
                             :fromAddress, :fromName, CAST(:to AS text[]), CAST(:cc AS text[]), :subject, :receivedAt,
                             :seen, :important, :unsubscribe, :attachments,
                             :body, :truncated, :attachmentText, :deletedAt)
@@ -182,6 +207,9 @@ final class EmailFixture {
                     .param("folderId", folderId)
                     .param("uid", ++uid)
                     .param("messageId", id)
+                    .param("inReplyTo", inReplyTo)
+                    .param("references", literal(references))
+                    .param("subjectNormalized", subjectNormalized)
                     .param("direction", direction.name())
                     .param("fromAddress", fromAddress)
                     .param("fromName", fromName)
@@ -197,6 +225,64 @@ final class EmailFixture {
                     .param("truncated", bodyTruncated)
                     .param("attachmentText", attachmentText)
                     .param("deletedAt", deleted ? OffsetDateTime.ofInstant(receivedAt, ZoneOffset.UTC) : null)
+                    .query(Long.class)
+                    .single();
+        }
+    }
+
+    /** One row of {@code email_attachment}; null name or size model what the sync could not read. */
+    final class Attachment {
+        private final long emailId;
+        private String fileName = "file.pdf";
+        private String contentType = "application/pdf";
+        private Long sizeBytes = 1024L;
+        private boolean inline;
+        private String status = "SKIPPED";
+
+        private Attachment(long emailId) {
+            this.emailId = emailId;
+        }
+
+        Attachment name(String fileName) {
+            this.fileName = fileName;
+            return this;
+        }
+
+        Attachment type(String contentType) {
+            this.contentType = contentType;
+            return this;
+        }
+
+        Attachment size(Long sizeBytes) {
+            this.sizeBytes = sizeBytes;
+            return this;
+        }
+
+        Attachment inline() {
+            this.inline = true;
+            return this;
+        }
+
+        /** DONE, SKIPPED or FAILED. */
+        Attachment status(String status) {
+            this.status = status;
+            return this;
+        }
+
+        long insert() {
+            return jdbc.sql("""
+                    INSERT INTO email_attachment (email_id, part_path, file_name, content_type, size_bytes,
+                                                  is_inline, extraction_status)
+                    VALUES (:emailId, :part, :name, :type, :size, :inline, :status)
+                    RETURNING id
+                    """)
+                    .param("emailId", emailId)
+                    .param("part", "p" + (++partCounter))
+                    .param("name", fileName)
+                    .param("type", contentType)
+                    .param("size", sizeBytes)
+                    .param("inline", inline)
+                    .param("status", status)
                     .query(Long.class)
                     .single();
         }
