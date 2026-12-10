@@ -7,6 +7,10 @@ spring:
     password: ${POSTGRES_PASSWORD:}
     hikari:
       maximum-pool-size: 5
+      data-source-properties:
+        # PgJDBC would append the server detail ("Failing row contains (...)") to exception messages,
+        # putting email content in logs and sync_run.error_message (design §10).
+        logServerErrorDetail: false
 
   flyway:
     locations: classpath:db/migration
