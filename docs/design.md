@@ -389,7 +389,13 @@ current UIDVALIDITY that are not on the server get `deleted_at`. Each folder is 
 - **Addresses:** lower-cased and deduplicated.
 - **Safety for Postgres:** NUL characters removed; bodies truncated to 100,000 characters without splitting a
   surrogate pair (`body_truncated` is set). A tsvector is limited to 1 MB.
-- **Attachments:** metadata and MIME part path only. Text is extracted from PDFs under 10 MB (first 20 pages).
+- **Attachments:** metadata and MIME part path only. Text is extracted from PDFs under 10 MB (first 20 pages,
+  at most 1,000,000 characters). PDFBox inflates a filtered stream entirely in heap, so before extracting,
+  `PdfTextExtractor` walks the objects those pages reach (contents, resources, fonts, forms; not image XObjects,
+  annotations or other pages) and inflates each stream into a counting sink: a PDF whose streams decode beyond
+  32 MiB each or 128 MiB in total, or whose predictor rows exceed 32 MiB (a decompression bomb), is `FAILED`
+  instead of exhausting the heap shared with the bot. Cross-reference and object streams are inflated by the
+  PDFBox parser while loading, before the check, and stay outside this limit.
   File names (split on `_ - .`, so `Factura_agosto_2026.pdf` matches *agosto*) and extracted text are
   aggregated into `email.attachment_text`, so one search can combine body and attachment terms. The aggregate is
   cut at `max-body-chars` as well; `body_truncated` only reports truncated bodies.
