@@ -102,8 +102,11 @@ class ArchitectureTest {
     @ArchTest
     static final ArchRule JDBC_ONLY_IN_PERSISTENCE_ADAPTERS = noClasses()
             .that().resideOutsideOfPackage(ROOT + "..adapter.out.persistence..")
+            // exact name: only MailConfig, which hands the JdbcClient bean to JdbcEmailQueryRepository
+            .and().doNotHaveFullyQualifiedName(ROOT + ".config.MailConfig")
             .should().dependOnClassesThat().resideInAnyPackage(JDBC)
-            .because("design §3.1: SQL lives in the persistence adapters behind out ports");
+            .because("design §3.1: SQL lives in the persistence adapters behind out ports; config only passes "
+                    + "the JdbcClient bean to the adapters it builds");
 
     // --- 4. Contexts talk through inbound ports --------------------------------------------------------------
 

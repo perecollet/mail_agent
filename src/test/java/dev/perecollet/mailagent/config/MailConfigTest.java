@@ -1,11 +1,17 @@
 package dev.perecollet.mailagent.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
+import dev.perecollet.mailagent.mail.application.port.out.EmailQueryRepository;
+import dev.perecollet.mailagent.mail.application.service.MailQueryService;
 import dev.perecollet.mailagent.mail.domain.ImportancePolicy;
 import dev.perecollet.mailagent.mail.domain.PrivacyPolicy;
+import java.time.Clock;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 class MailConfigTest {
@@ -59,7 +65,34 @@ class MailConfigTest {
                 });
     }
 
+    @Test
+    void buildsTheQueryRepositoryAndServiceFromTheConfiguredAccounts() {
+        contextRunner
+                .withPropertyValues(
+                        "mailagent.accounts[1].id=second",
+                        "mailagent.accounts[1].host=imap.example.net",
+                        "mailagent.accounts[1].username=user2",
+                        "mailagent.accounts[1].password=not-a-secret",
+                        "mailagent.accounts[1].addresses=other@example.net,alias@example.net")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasSingleBean(EmailQueryRepository.class);
+                    assertThat(context).hasSingleBean(MailQueryService.class);
+                });
+    }
+
     @EnableConfigurationProperties(MailAgentProperties.class)
     static class PropertiesConfig {
+
+        /** The repository only needs the client to exist; no query runs in this test. */
+        @Bean
+        Clock clock() {
+            return Clock.systemUTC();
+        }
+
+        @Bean
+        JdbcClient jdbcClient() {
+            return mock(JdbcClient.class);
+        }
     }
 }

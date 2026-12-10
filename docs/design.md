@@ -60,7 +60,9 @@ dev.perecollet.mailagent
 │   ├── SchedulingConfig               @EnableScheduling (single-thread pool, design D9)
 │   ├── SyncConfig                     MailAccounts, SyncSettings, ImapSettings, MessageNormalizer and the
 │   │                                  SyncMailbox use case, built from mailagent.*
-│   └── MailConfig                     PrivacyPolicy (from mailagent.privacy) and ImportancePolicy
+│   └── MailConfig                     PrivacyPolicy (from mailagent.privacy), ImportancePolicy,
+│                                      JdbcEmailQueryRepository (own addresses = every account's addresses)
+│                                      and MailQueryService
 │
 ├── mail/                              read side: queries over the indexed mailbox
 │   ├── domain/
@@ -72,9 +74,11 @@ dev.perecollet.mailagent
 │   ├── application/
 │   │   ├── port/in/   SearchEmails, GetEmail, GetThread, FindUnanswered, GetDayDigest
 │   │   ├── port/out/  EmailQueryRepository, EmailRow, AttachmentRow
-│   │   └── service/   MailQueryService (its bean is registered in MailConfig with the repository, #25)
+│   │   └── service/   MailQueryService
 │   └── adapter/out/persistence/
-│       └── JdbcEmailQueryRepository
+│       └── JdbcEmailQueryRepository, SearchSql (search query builder); until #26–#28 only `search` is
+│           implemented: findEmail, findAttachments, findThread (#26), findUnanswered (#27) and findDay (#28)
+│           throw UnsupportedOperationException while the MailQueryService bean is live (nothing calls them yet)
 │
 ├── sync/                              IMAP → Postgres ingestion (no AI)
 │   ├── domain/
@@ -138,7 +142,9 @@ Packages are created when their first class is written; the tree above is the ta
 - Only `agent.adapter.out.anthropic` imports `com.anthropic..`.
 - Only `telegram.adapter..` imports `org.telegram..`.
 - JPA (`jakarta.persistence..`) is only used in `agent.adapter.out.persistence`.
-- JDBC (`java.sql..`, `javax.sql..`, `org.springframework.jdbc..`) is only used in `..adapter.out.persistence..`.
+- JDBC (`java.sql..`, `javax.sql..`, `org.springframework.jdbc..`) is only used in `..adapter.out.persistence..`
+  and in `config.MailConfig`, which only passes the `JdbcClient` bean to the `JdbcEmailQueryRepository` it builds
+  (exempted by exact class name; the rest of `config` stays JDBC-free).
 - Contexts (`mail`, `sync`, `agent`, `telegram`) use each other only through `<ctx>.application.port.in` and the
   `<ctx>.domain` types those ports expose; `telegram.application.port.out` may also be implemented by other
   contexts' adapters. `config` is wiring and is exempt.
@@ -208,7 +214,9 @@ Excluding protected rows from content filters in SQL is planned: see #67.
 **D7. Importance computed at query time.** `ImportancePolicy` combines signals stored at ingestion
 (`has_list_unsubscribe`, `is_provider_important`, direct recipient) with "known correspondent" (someone the
 user has written to), resolved with a subquery over `OUTBOUND` emails. "Direct recipient" means one of the
-user's addresses is in `To`. The first matching rule wins:
+user's addresses (every address of every configured account) is in `To`. "Known correspondent" means a
+non-deleted `OUTBOUND` email has the sender in `To` (`Cc` does not count). Both are computed only for the rows of
+the result page. The first matching rule wins:
 
 | # | Condition | Important |
 |---|-----------|-----------|
@@ -415,6 +423,16 @@ An applied migration is never edited: every change is a new `V<n>__<description>
   when headers are missing: `subject_normalized` within ±30 days.
 - **Unanswered:** `OUTBOUND` emails with no later `INBOUND` email referencing them in `in_reply_to` or
   `references_ids`.
+- **Search** (`SearchSql`): one constant SQL fragment per given filter, user text only as bind parameters.
+  Filter first, then deduplicate (D5) with `DISTINCT ON (message_id, CASE WHEN message_id IS NULL THEN id END)`
+  ordered by `id` (the first copy ingested wins; rows without Message-ID never collapse; an `account` filter
+  returns that account's copy), then order by `received_at DESC, id DESC` and limit, then compute the D7 signals
+  for the page only. The `from` and `subject` `ILIKE` expressions are byte-for-byte those of the trigram indexes.
+  `ILIKE` patterns are built in Java as `%value%` with `\`, `%` and `_` escaped, so wildcards are literal.
+  `to` is exact (`to_addresses @> ARRAY[...]`, GIN) when the value is a whole address (a single `@` with text on
+  both sides, no whitespace), otherwise a fragment `ILIKE` over the unnested array.
+- **Dates:** a calendar range becomes `[start of since, start of the day after until)` in the user's zone,
+  computed in Java (correct on 23- and 25-hour DST days) and bound as UTC timestamps over `received_at`.
 - Every query excludes rows with `deleted_at`.
 
 ## 7. Agent tools
@@ -435,7 +453,12 @@ Descriptions are in English; the reply language is set by the system prompt.
 Dates are calendar dates (`YYYY-MM-DD`) in the user's timezone, both bounds inclusive. `get_day_digest` does not
 summarize: it returns compact material and the model writes the summary.
 
-- An email's `date` is `received_at` in `mailagent.timezone` (the clock's zone).
+- An email's `date` is `received_at` in `mailagent.timezone` (the clock's zone); date filters use `received_at` too.
+- `search_emails` filters: `from` and `subject` are accent- and case-insensitive substrings (`from` over display
+  name and address); `to` matches `To` only, not `Cc`: a whole address (`user@domain`) exactly (case-insensitive),
+  anything else (`@bank.example`, `user@`, a name) as a fragment of any `To` address; `text` uses web-search
+  syntax (`"exact phrase"`, `-term`, `or`) over subject, sender,
+  body and attachment text, accent-insensitive. All given filters must match.
 - `limit` and `max_important` are 1–25, default 10; out-of-range values are rejected, not clamped.
 - `get_thread` asks for 21 rows and returns at most 20 with `truncated: true` when there were more; each message
   is redacted on its own, so a thread can mix summaries and protected emails.
