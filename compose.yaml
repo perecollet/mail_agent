@@ -1,0 +1,74 @@
+# Mail Agent · homelab deployment (design §13)
+#
+#   cp .env.example .env && chmod 600 .env   # fill in the values
+#   docker compose up -d --build
+#
+# Nothing is published to the host: the Telegram bot uses long polling, and the
+# database is reachable only from the app on an internal network.
+
+name: mail-agent
+
+# Docker's json-file driver does not rotate by default: cap the logs of a long-running stack.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  app:
+    build: .
+    image: mail-agent:latest
+    restart: unless-stopped
+    logging: *logging
+    env_file: .env
+    environment:
+      # The database is the "postgres" service, whatever .env says for running from the IDE.
+      MAILAGENT_DB_HOST: postgres
+      MAILAGENT_DB_PORT: "5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - db
+      - egress    # needs IMAP servers, api.anthropic.com and api.telegram.org; not filtered by Compose
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    labels:
+      autoheal: "true"   # restarted by the homelab's autoheal container when the healthcheck fails
+
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    logging: *logging
+    # Only the database settings: the rest of .env (IMAP passwords, API keys) never reaches this container.
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mailagent}
+      POSTGRES_USER: ${POSTGRES_USER:-mailagent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - db
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    labels:
+      autoheal: "true"
+
+networks:
+  db:
+    internal: true   # no route outside Docker: Postgres cannot reach or be reached from the internet
+  egress: {}
+
+volumes:
+  pgdata:
