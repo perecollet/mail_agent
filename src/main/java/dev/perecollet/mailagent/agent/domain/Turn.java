@@ -7,7 +7,8 @@ import java.util.Objects;
  * One message of a {@link Conversation}: the user's question or the assistant's final answer.
  *
  * <p>Only text is kept (design D8): {@code tool_use} and {@code tool_result} blocks live inside a run and never
- * reach the history, so later turns carry no email content.
+ * reach the history, so later turns carry no email content. The content never holds NUL, which Postgres cannot
+ * store in text.
  */
 public record Turn(Role role, String content, Instant createdAt) {
 
@@ -22,6 +23,9 @@ public record Turn(Role role, String content, Instant createdAt) {
         Objects.requireNonNull(content, "content");
         if (content.isBlank()) {
             throw new IllegalArgumentException("content must not be blank");
+        }
+        if (content.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException("content must not contain NUL characters");
         }
         Objects.requireNonNull(createdAt, "createdAt");
     }

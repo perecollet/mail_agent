@@ -106,7 +106,18 @@ class AnthropicLlmClientTest {
 
         assertThatThrownBy(() -> client().create(AnthropicMapperTest.toolLoopRequest()))
                 .isInstanceOf(LlmException.class)
-                .hasMessageContaining("Invalid response");
+                .hasMessageContaining("Invalid response")
+                .satisfies(e -> assertThat(((LlmException) e).usage()).isEmpty());
+    }
+
+    @Test
+    void anInvalidReplyStillReportsTheBilledUsage() {
+        reply = REPLY.replaceFirst("\"content\":\\[.*?\\],", "\"content\":\"not a list\",");
+
+        assertThatThrownBy(() -> client().create(AnthropicMapperTest.toolLoopRequest()))
+                .isInstanceOf(LlmException.class)
+                .hasMessageContaining("Invalid response")
+                .satisfies(e -> assertThat(((LlmException) e).usage()).contains(new TokenUsage(50, 20, 1500, 0)));
     }
 
     private AnthropicLlmClient client() {

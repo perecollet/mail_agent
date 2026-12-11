@@ -9,6 +9,7 @@ import dev.perecollet.mailagent.agent.application.port.out.LlmClient;
 import dev.perecollet.mailagent.agent.application.port.out.LlmException;
 import dev.perecollet.mailagent.agent.application.port.out.LlmRequest;
 import dev.perecollet.mailagent.agent.application.port.out.LlmResponse;
+import dev.perecollet.mailagent.agent.domain.TokenUsage;
 import java.util.Objects;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -51,7 +52,7 @@ public final class AnthropicLlmClient implements LlmClient, AutoCloseable {
         try {
             response = AnthropicMapper.toResponse(message);
         } catch (RuntimeException e) {
-            throw new LlmException("Invalid response from the Claude API", e);
+            throw new LlmException("Invalid response from the Claude API", e, billedUsage(message));
         }
         log.info("Claude call: model={} stop={} tokens(in={}, out={}, cacheRead={}, cacheWrite={})",
                 request.model(), response.stopReason(), response.usage().inputTokens(),
@@ -63,6 +64,16 @@ public final class AnthropicLlmClient implements LlmClient, AutoCloseable {
     @Override
     public void close() {
         client.close();
+    }
+
+    /** The tokens of a reply that could not be mapped, so the billed call is still counted; null if unreadable. */
+    private static TokenUsage billedUsage(Message message) {
+        try {
+            return AnthropicMapper.toUsage(message.usage());
+        } catch (RuntimeException e) {
+            log.warn("Claude call: unreadable usage in an unreadable reply; its cost is not counted");
+            return null;
+        }
     }
 
     /** HTTP status and exception type only: the API's error body may echo prompt content. */

@@ -20,4 +20,9 @@ class TurnTest {
     void rejectsBlankContent() {
         assertThatIllegalArgumentException().isThrownBy(() -> Turn.user("  ", AT));
     }
+
+    @Test
+    void rejectsNulCharacters() {
+        assertThatIllegalArgumentException().isThrownBy(() -> Turn.user("a\0b", AT));
+    }
 }

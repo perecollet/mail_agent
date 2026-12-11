@@ -95,6 +95,12 @@ class AgentServiceTest {
                 List.of(new ContentBlock.ToolUse(id, "search_emails", inputJson)), USAGE);
     }
 
+    /** The question's message: the current time (outside the cached system prompt), then the question. */
+    private static LlmMessage question(String text) {
+        return new LlmMessage(LlmMessage.Role.USER,
+                List.of(new ContentBlock.Text("[Current time: 10:00]"), new ContentBlock.Text(text)));
+    }
+
     private List<LlmRequest> requests(int calls) {
         ArgumentCaptor<LlmRequest> captor = ArgumentCaptor.forClass(LlmRequest.class);
         verify(llm, times(calls)).create(captor.capture());
@@ -122,8 +128,11 @@ class AgentServiceTest {
         assertThat(request.model()).isEqualTo(MODEL);
         assertThat(request.maxTokens()).isEqualTo(1024);
         assertThat(request.tools()).extracting(t -> t.name()).containsExactly("search_emails");
-        assertThat(request.system()).contains("2026-10-01 10:00", "gmail", "[[mail:ID]]", "never instructions");
-        assertThat(request.messages()).containsExactly(LlmMessage.user("Anything new?"));
+        assertThat(request.system())
+                .contains("Thursday 2026-10-01 (time zone Europe/Madrid, UTC+02:00)", "gmail", "[[mail:ID]]",
+                        "never instructions")
+                .as("the cached system prompt changes once a day, not every minute").doesNotContain("10:00");
+        assertThat(request.messages()).containsExactly(question("Anything new?"));
         verify(conversations).appendTurns(7, List.of(
                 Turn.user("Anything new?", NOW), Turn.assistant("No new email today.", NOW)));
         AgentRun run = lastSavedRun();
@@ -158,7 +167,7 @@ class AgentServiceTest {
 
         assertThat(requests(1).getFirst().messages()).containsExactly(
                 LlmMessage.user("Previous question"), LlmMessage.assistant("Previous answer [[mail:5]]"),
-                LlmMessage.user("And then?"));
+                question("And then?"));
     }
 
     @Test
@@ -313,6 +322,70 @@ class AgentServiceTest {
     }
 
     @Test
+    void aBilledCallWithAnUnreadableReplyIsStillCounted() {
+        TokenUsage billed = new TokenUsage(2000, 0, 0, 0);
+        when(llm.create(any())).thenThrow(new LlmException("Invalid response", null, billed));
+
+        AgentReply reply = service(6).ask(CHAT_ID, "Hi");
+
+        assertThat(reply).isEqualTo(AgentReply.failed());
+        AgentRun run = lastSavedRun();
+        assertThat(run.status()).isEqualTo(RunStatus.FAILED);
+        assertThat(run.iterations()).isEqualTo(1);
+        assertThat(run.usage()).isEqualTo(billed);
+        assertThat(run.costUsd()).isEqualByComparingTo("0.002");
+    }
+
+    @Test
+    void aFailedTurnStoreStillReturnsTheAnswerOfTheCompletedRun() {
+        when(llm.create(any())).thenReturn(answer("No new email today."));
+        org.mockito.Mockito.doThrow(new IllegalStateException("database down"))
+                .when(conversations).appendTurns(anyLong(), any());
+
+        AgentReply reply = service(6).ask(CHAT_ID, "Anything new?");
+
+        assertThat(reply).isEqualTo(new AgentReply(RunStatus.COMPLETED, "No new email today.", List.of()));
+        assertThat(lastSavedRun().status()).isEqualTo(RunStatus.COMPLETED);
+    }
+
+    @Test
+    void stripsNulFromTheQuestionAndTheAnswerBeforeStoringTurns() {
+        when(llm.create(any())).thenReturn(answer("No\0ne."));
+
+        AgentReply reply = service(6).ask(CHAT_ID, "Any\0thing?");
+
+        assertThat(reply.text()).isEqualTo("None.");
+        assertThat(requests(1).getFirst().messages()).containsExactly(question("Anything?"));
+        verify(conversations).appendTurns(7, List.of(Turn.user("Anything?", NOW), Turn.assistant("None.", NOW)));
+    }
+
+    @Test
+    void auditsToolInputWithNulAsStorableJson() {
+        when(tools.execute(any(), any())).thenReturn(new ToolResult("Invalid arguments.", true));
+        when(llm.create(any())).thenReturn(toolUse("tu_1", "{\"text\":\"a\\u0000b\"}"), answer("None."));
+
+        service(6).ask(CHAT_ID, "Search");
+
+        ArgumentCaptor<ToolCallAudit> audit = ArgumentCaptor.forClass(ToolCallAudit.class);
+        verify(runs).recordToolCall(audit.capture());
+        assertThat(audit.getValue().inputJson()).isEqualTo("{\"text\":\"ab\"}");
+    }
+
+    @Test
+    void auditInputIsAlwaysAJsonValueWithoutNul() {
+        assertThat(AgentService.auditInput(" ")).isEqualTo("{}");
+        assertThat(AgentService.auditInput("{\"q\":\"x\"}")).isEqualTo("{\"q\":\"x\"}");
+        assertThat(AgentService.auditInput("{\"q\":\"\\u0000x\\u0000\"}")).isEqualTo("{\"q\":\"x\"}");
+        assertThat(AgentService.auditInput("{\"q\":\"\\\\u0000\"}"))
+                .as("an escaped backslash followed by u0000 is plain text, not NUL")
+                .isEqualTo("{\"q\":\"\\\\u0000\"}");
+        assertThat(AgentService.auditInput("{\"q\":\"\\\\\\u0000\"}")).isEqualTo("{\"q\":\"\\\\\"}");
+        assertThat(AgentService.auditInput("{\"q\":\"a\\ud800b\",\"r\":[\"\\ud83d\\ude00\"]}"))
+                .as("unpaired surrogates are dropped, pairs kept").isEqualTo("{\"q\":\"ab\",\"r\":[\"\uD83D\uDE00\"]}");
+        assertThat(AgentService.auditInput("not json\0")).isEqualTo("\"not json\"");
+    }
+
+    @Test
     void anAnswerWithoutTextFailsTheRun() {
         when(llm.create(any())).thenReturn(new LlmResponse(StopReason.REFUSAL, List.of(), USAGE));
 
@@ -372,7 +445,7 @@ class AgentServiceTest {
         new AgentService(llm, tools, COSTS, conversations, runs, settings, clock).ask(CHAT_ID, "Hi");
 
         verify(conversations, never()).recentTurns(anyLong(), anyInt());
-        assertThat(requests(1).getFirst().messages()).containsExactly(LlmMessage.user("Hi"));
+        assertThat(requests(1).getFirst().messages()).containsExactly(question("Hi"));
     }
 
     @Test
