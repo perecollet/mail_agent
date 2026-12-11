@@ -1,0 +1,12 @@
+# Keep secrets and local state out of the build context.
+.env*
+!.env.example
+.git
+.github
+.claude
+.idea
+.vscode
+*.iml
+target
+docs
+*.md

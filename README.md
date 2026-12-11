@@ -98,6 +98,27 @@ a prompt injection** and limits what an attacker could achieve:
 - **Cost limits.** A maximum number of iterations per question and a daily
   budget in dollars; every run is audited along with its tool calls.
 
+## Running it
+
+Everything runs with Docker Compose: the app and its own PostgreSQL 17, with
+**no ports published** (the bot uses long polling).
+
+```bash
+cp .env.example .env && chmod 600 .env   # then fill in accounts, API key and bot token
+docker compose up -d --build
+docker compose logs -f app               # the first sync starts 10 s after boot
+```
+
+The image is multi-stage and runs as a non-root user; Postgres sits on an
+internal network that only the app can reach, and only receives the database
+variables from `.env`. The index lives in the `pgdata` volume
+(`docker compose down -v` deletes it). Details in
+[`docs/design.md` §13](docs/design.md#13-deployment-phase-5).
+
+For development, see [`CLAUDE.md`](CLAUDE.md): `./mvnw verify` runs all
+tests (Docker required) and `./mvnw spring-boot:run` runs the app against a
+local database.
+
 ## Tech stack
 
 | | |

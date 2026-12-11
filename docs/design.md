@@ -823,8 +823,23 @@ empty account list fails at startup. Each phase adds its own record (e.g. `maila
 
 ## 13. Deployment (phase 5)
 
-- Multi-stage `Dockerfile`; the application runs as a non-root user.
-- Compose service plus its own Postgres 17 on an internal network (`internal: true`) with no exposed ports.
-  Outbound traffic is only needed to the IMAP servers, `api.anthropic.com` and the Telegram API.
-- Healthcheck on `/actuator/health` (details hidden), compatible with the homelab's autoheal container.
+- **Image** (`Dockerfile`): multi-stage. The build stage (`eclipse-temurin:25-jdk`) resolves dependencies in
+  their own layer, packages the jar (tests run in CI, not in the image build) and extracts it into Spring
+  Boot layers; the runtime stage (`eclipse-temurin:25-jre`) copies the layers least-changing first and runs
+  as the unprivileged `mailagent` user (uid 10001). The JVM is PID 1 (exec form) so `SIGTERM` shuts it
+  down gracefully. `.dockerignore` keeps `.env` and `.git` out of the build context.
+- **Compose** (`compose.yaml`): the `app` service and its own `postgres:17`, with **no published ports**.
+  Two networks: `db` (`internal: true`, no route outside Docker) joins app and Postgres; `egress` gives the
+  app the outbound traffic it needs: the IMAP servers, `api.anthropic.com` and the Telegram API (long
+  polling, so nothing listens for the internet). Compose does not restrict egress to those hosts; that is
+  left to the host firewall. Postgres is only on `db`.
+- **Configuration:** the app reads the whole `.env` (`env_file`), with `MAILAGENT_DB_HOST` forced to the
+  `postgres` service. Postgres receives only `POSTGRES_DB`, `POSTGRES_USER` and `POSTGRES_PASSWORD`, so the
+  IMAP passwords and API keys never reach that container. Data lives in the `pgdata` volume.
+- **Logs:** both services use the `json-file` driver with rotation (3 × 10 MB).
+- **Hardening:** the app container runs with a read-only root filesystem (`/tmp` as tmpfs), all
+  capabilities dropped and `no-new-privileges`.
+- **Health:** the app starts once Postgres passes `pg_isready`. The image's healthcheck reads the status
+  line of `/actuator/health` (details hidden) through bash's `/dev/tcp`, so no curl or wget is installed.
+  Both services carry the `autoheal=true` label for the homelab's autoheal container.
 - Not published through Caddy or Cloudflare Tunnel.
