@@ -3,6 +3,7 @@ package dev.perecollet.mailagent.config;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
+import dev.perecollet.mailagent.sync.adapter.out.imap.AttachmentFetcher;
 import dev.perecollet.mailagent.sync.application.port.in.SyncMailbox;
 import dev.perecollet.mailagent.sync.application.port.out.EmailStore;
 import dev.perecollet.mailagent.sync.application.port.out.MailServerReader;
@@ -11,6 +12,7 @@ import dev.perecollet.mailagent.sync.application.service.MailboxSyncService;
 import dev.perecollet.mailagent.sync.application.service.SyncSettings;
 import dev.perecollet.mailagent.sync.domain.HtmlTextConverter;
 import dev.perecollet.mailagent.sync.domain.MailAccounts;
+import dev.perecollet.mailagent.telegram.application.port.out.AttachmentDownloader;
 import java.time.Duration;
 import java.time.Period;
 import org.junit.jupiter.api.Test;
@@ -34,6 +36,12 @@ class SyncConfigTest {
                     "mailagent.accounts[0].username=user",
                     "mailagent.accounts[0].password=secret",
                     "mailagent.accounts[0].addresses=user@example.org");
+
+    @Test
+    void theAttachmentDownloaderIsTheImapFetcher() {
+        contextRunner.run(context -> assertThat(context.getBean(AttachmentDownloader.class))
+                .isInstanceOf(AttachmentFetcher.class));
+    }
 
     @Test
     void buildsSettingsFromTheDefaults() {

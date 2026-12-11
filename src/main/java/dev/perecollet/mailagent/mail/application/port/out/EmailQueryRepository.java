@@ -1,5 +1,6 @@
 package dev.perecollet.mailagent.mail.application.port.out;
 
+import dev.perecollet.mailagent.mail.domain.AttachmentLocation;
 import dev.perecollet.mailagent.mail.domain.SearchCriteria;
 import dev.perecollet.mailagent.mail.domain.UnansweredCriteria;
 import java.time.Instant;
@@ -23,6 +24,12 @@ public interface EmailQueryRepository {
 
     /** Non-inline attachments of a live email, in ingestion order; empty if unknown or deleted. */
     List<AttachmentRow> findAttachments(long emailId);
+
+    /**
+     * Server location of a non-inline attachment of a live email, for the bot's download button; empty if the
+     * attachment is unknown or inline, or its email is deleted.
+     */
+    Optional<AttachmentLocation> findAttachmentLocation(long attachmentId);
 
     /**
      * The thread of {@code emailId}, oldest first: the email itself, always, plus the newest other messages of

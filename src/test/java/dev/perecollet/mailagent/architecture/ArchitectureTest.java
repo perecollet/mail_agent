@@ -39,6 +39,9 @@ class ArchitectureTest {
     private static final String MAILBOX_SESSION = ROOT + ".sync.adapter.out.imap.AngusMailboxSession";
     private static final String MAIL_SERVER_READER = ROOT + ".sync.adapter.out.imap.AngusMailServerReader";
 
+    private static final String VIEW_EMAIL = ROOT + ".mail.application.port.in.ViewEmail";
+    private static final String LOCATE_ATTACHMENT = ROOT + ".mail.application.port.in.LocateAttachment";
+
     private static final String[] SPRING = {"org.springframework.."};
     private static final String[] JAKARTA_MAIL = {"jakarta.mail..", "org.eclipse.angus.."};
     private static final String[] JDBC = {"java.sql..", "javax.sql..", "org.springframework.jdbc.."};
@@ -112,6 +115,15 @@ class ArchitectureTest {
 
     @ArchTest
     static final ArchRule CONTEXTS_TALK_THROUGH_INBOUND_PORTS = contextsTalkThroughInboundPorts();
+
+    @ArchTest
+    static final ArchRule OWNER_ONLY_PORTS_NEVER_REACH_THE_AGENT = noClasses()
+            .that().resideInAPackage(ROOT + ".agent..")
+            .should().dependOnClassesThat().haveFullyQualifiedName(VIEW_EMAIL)
+            .orShould().dependOnClassesThat().haveFullyQualifiedName(LOCATE_ATTACHMENT)
+            .orShould().dependOnClassesThat().resideInAPackage(ROOT + ".telegram.application.port.out..")
+            .because("design §9 and D6: ViewEmail and LocateAttachment are not redacted and attachments are "
+                    + "downloaded by the bot; they serve the Telegram buttons only and must never feed the model");
 
     // --- 5. Read-only on mail servers ------------------------------------------------------------------------
 

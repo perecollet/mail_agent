@@ -6,6 +6,7 @@ import dev.perecollet.mailagent.sync.domain.FolderRef;
 import dev.perecollet.mailagent.sync.domain.MailboxStatus;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * One read-only session on one account, used for a whole sync cycle; an implementation may use several
@@ -51,6 +52,17 @@ public interface MailboxSession extends AutoCloseable {
      * UIDs no longer on the server are absent from the result.
      */
     List<FlagState> flags(FolderRef folder, List<Long> uids);
+
+    /**
+     * The decoded content of one MIME part ({@code BODY.PEEK[partPath]}), without marking the message as read.
+     * At most {@code maxBytes + 1} bytes are read, so a caller can tell that the part is larger than
+     * {@code maxBytes}. Empty when the attachment is no longer there: the folder does not exist, its UIDVALIDITY is
+     * not {@code uidValidity}, the message was deleted or it has no such part.
+     *
+     * @param partPath IMAP part path as {@code MimeParser} produced it: {@code 1} for a single-part message,
+     *                 {@code 2.1} for the first child of the second part
+     */
+    Optional<byte[]> fetchPart(FolderRef folder, long uidValidity, long uid, String partPath, int maxBytes);
 
     /** Closes the session and its connections; failures are not reported to the caller. */
     @Override

@@ -6,8 +6,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.lang.ArchRule;
+import dev.perecollet.mailagent.agent.selftestfixture.AgentUsingAttachmentDownloader;
 import dev.perecollet.mailagent.agent.selftestfixture.AgentUsingSyncInternals;
 import dev.perecollet.mailagent.agent.selftestfixture.AgentUsingSyncPort;
+import dev.perecollet.mailagent.agent.selftestfixture.AgentUsingViewEmail;
 import dev.perecollet.mailagent.architecture.fixtures.jpa.HibernateOutsideAgentPersistence;
 import dev.perecollet.mailagent.architecture.fixtures.jpa.JpaOutsideAgentPersistence;
 import dev.perecollet.mailagent.architecture.fixtures.jpa.SpringDataJpaOutsideAgentPersistence;
@@ -96,6 +98,13 @@ class ArchitectureRulesSelfTest {
     void telegramReachesTheAgentOnlyThroughAskAgent() {
         assertViolated(ArchitectureTest.CONTEXTS_TALK_THROUGH_INBOUND_PORTS, TelegramUsingAgentService.class);
         assertSatisfied(ArchitectureTest.CONTEXTS_TALK_THROUGH_INBOUND_PORTS, MailAgentBot.class);
+    }
+
+    @Test
+    void ownerOnlyPortsNeverReachTheAgent() {
+        assertViolated(ArchitectureTest.OWNER_ONLY_PORTS_NEVER_REACH_THE_AGENT, AgentUsingViewEmail.class);
+        assertViolated(ArchitectureTest.OWNER_ONLY_PORTS_NEVER_REACH_THE_AGENT, AgentUsingAttachmentDownloader.class);
+        assertSatisfied(ArchitectureTest.OWNER_ONLY_PORTS_NEVER_REACH_THE_AGENT, AgentUsingSyncPort.class);
     }
 
     @Test

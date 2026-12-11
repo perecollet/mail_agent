@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import dev.perecollet.mailagent.TestcontainersConfiguration;
 import dev.perecollet.mailagent.mail.application.port.out.AttachmentRow;
 import dev.perecollet.mailagent.mail.application.port.out.EmailRow;
+import dev.perecollet.mailagent.mail.domain.AttachmentLocation;
 import dev.perecollet.mailagent.mail.domain.Direction;
 import dev.perecollet.mailagent.mail.domain.PrivacyPolicy;
 import java.time.Instant;
@@ -22,7 +23,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-/** {@code findEmail}, {@code findAttachments} and {@code findThread}; {@code search} lives in its own IT. */
+/** {@code findEmail}, {@code findAttachments}, {@code findAttachmentLocation} and {@code findThread}; {@code search} lives in its own IT. */
 @JdbcTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import(TestcontainersConfiguration.class)
@@ -161,6 +162,41 @@ class JdbcEmailQueryRepositoryDetailIT {
         assertThat(repository.findAttachments(plain)).isEmpty();
         assertThat(repository.findAttachments(deleted)).isEmpty();
         assertThat(repository.findAttachments(987_654)).isEmpty();
+    }
+
+    // --- findAttachmentLocation ------------------------------------------------------------------------------
+
+    @Test
+    void findAttachmentLocationReturnsWhereThePartLivesOnTheServer() {
+        long email = fixture.email("invoice").account("work").folder("Archive/2026").insert();
+        long attachment = fixture.attachment(email).name("invoice.pdf").part("2.1").size(4096L).insert();
+        long uid = jdbc.sql("SELECT uid FROM email WHERE id = :id").param("id", email).query(Long.class).single();
+
+        assertThat(repository.findAttachmentLocation(attachment)).contains(new AttachmentLocation(
+                attachment, "work", "Archive/2026", 1, uid, "2.1", "invoice.pdf", "application/pdf", 4096L));
+    }
+
+    @Test
+    void findAttachmentLocationKeepsAMissingNameAndSizeAsNull() {
+        long email = fixture.email("unnamed").insert();
+        long attachment = fixture.attachment(email).name(null).size(null).insert();
+
+        AttachmentLocation location = repository.findAttachmentLocation(attachment).orElseThrow();
+
+        assertThat(location.filename()).isNull();
+        assertThat(location.sizeBytes()).isNull();
+    }
+
+    @Test
+    void findAttachmentLocationOfAnInlinePartDeletedEmailOrUnknownIdIsEmpty() {
+        long live = fixture.email("live").insert();
+        long inline = fixture.attachment(live).name("logo.png").type("image/png").inline().insert();
+        long deleted = fixture.email("gone").deleted().insert();
+        long ofDeleted = fixture.attachment(deleted).name("hidden.pdf").insert();
+
+        assertThat(repository.findAttachmentLocation(inline)).isEmpty();
+        assertThat(repository.findAttachmentLocation(ofDeleted)).isEmpty();
+        assertThat(repository.findAttachmentLocation(987_654)).isEmpty();
     }
 
     // --- findThread: headers ---------------------------------------------------------------------------------

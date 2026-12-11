@@ -18,8 +18,8 @@ import org.telegram.telegrambots.meta.generics.TelegramClient;
  *
  * <p>Only private text messages from a chat in the allowlist reach the agent. Updates from any other chat are
  * ignored silently (nothing is sent back) and logged with the chat id only; group messages and forwards are ignored
- * too. Commands are not sent to the agent: {@link CommandHandler} answers them. Button presses are not handled yet
- * (#37).
+ * too. Commands are not sent to the agent: {@link CommandHandler} answers them. Button presses are not sent either:
+ * {@link CallbackHandler} handles them without the model.
  *
  * <p>Updates are processed one at a time on the consumer's single thread, so a chat never has two questions running
  * at once (the agent does not serialize runs itself). Message text is never logged.
@@ -34,14 +34,17 @@ public class MailAgentBot extends DefaultLongPollingUpdateConsumer {
     private final CommandHandler commands;
     private final TelegramClient telegram;
     private final ReplyRenderer renderer;
+    private final CallbackHandler callbacks;
     private final Set<Long> allowedChatIds;
 
     public MailAgentBot(AskAgent agent, CommandHandler commands, TelegramClient telegram, ReplyRenderer renderer,
+            CallbackHandler callbacks,
             Set<Long> allowedChatIds) {
         this.agent = Objects.requireNonNull(agent, "agent");
         this.commands = Objects.requireNonNull(commands, "commands");
         this.telegram = Objects.requireNonNull(telegram, "telegram");
         this.renderer = Objects.requireNonNull(renderer, "renderer");
+        this.callbacks = Objects.requireNonNull(callbacks, "callbacks");
         this.allowedChatIds = Set.copyOf(allowedChatIds);
         if (this.allowedChatIds.isEmpty()) {
             throw new IllegalArgumentException("at least one allowed chat id is required");
@@ -59,6 +62,10 @@ public class MailAgentBot extends DefaultLongPollingUpdateConsumer {
     }
 
     private void handle(Update update) {
+        if (update.hasCallbackQuery()) {
+            callbacks.handle(update.getCallbackQuery());
+            return;
+        }
         if (!update.hasMessage()) {
             log.debug("Ignored update {} without a message", update.getUpdateId());
             return;
