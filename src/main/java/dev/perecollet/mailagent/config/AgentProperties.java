@@ -30,7 +30,7 @@ import org.springframework.validation.annotation.Validated;
 @Validated
 @ConfigurationProperties("mailagent.agent")
 public record AgentProperties(
-        @NotBlank @DefaultValue("claude-haiku-4-5") String model,
+        @NotBlank @DefaultValue("claude-haiku-5-5") String model,
         @DefaultValue("1024") @Min(1) @Max(64000) int maxTokens,
         @DefaultValue("6") @Min(1) @Max(20) int maxIterations,
         @DefaultValue("6") @Min(0) @Max(50) int historyTurns,
