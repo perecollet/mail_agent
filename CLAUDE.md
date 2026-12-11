@@ -27,7 +27,7 @@ and their current docs; do not copy Spring Boot 3 / Testcontainers 1 examples.
 docker run -d --name mailagent-db -p 5432:5432 \
   -e POSTGRES_DB=mailagent -e POSTGRES_USER=mailagent -e POSTGRES_PASSWORD=<from .env> postgres:17
  
-# Run with the local .env (set MAILAGENT_DB_HOST=localhost in it; "postgres" only resolves inside Compose)
+# Run with the local .env (set MAILAGENT_DB_HOST=localhost in it; "mail-agent-db" only resolves inside Compose)
 set -a && source .env && set +a && ./mvnw spring-boot:run
 ```
 
