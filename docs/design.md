@@ -227,7 +227,8 @@ subdomain of one (entries are lowercased and trimmed; a leading `@` or `*.` and 
 A domain entry that still contains `@`, or an address entry without `@`, fails startup (the error names the
 list, never the entry), so a typo never silently protects nothing.
 An `INBOUND` email is protected by its sender only (a protected `Cc` does not protect it); an `OUTBOUND` email
-is protected by any protected `To` or `Cc` recipient. An email without a sender is not protected. A protected
+is protected by any protected `To` or `Cc` recipient. `Bcc` is not indexed, so a protected address that only
+appears in `Bcc` does not protect a sent email. An email without a sender is not protected. A protected
 email is returned in the redacted form of §7.1. `MailQueryService` decides it per email, in every result,
 through one method (`get_email` uses the same check and then does not even read the attachments).
 **No search oracle.** Filters chosen by the model could otherwise probe a protected email: repeated queries would
@@ -261,7 +262,9 @@ the result page. The first matching rule wins:
 | 5 | otherwise | no |
 
 **D8. Conversation history stores text only.** `tool_use` and `tool_result` blocks exist only inside a run.
-Later turns never carry email content, which saves tokens and keeps an injection from persisting in history.
+Later turns never carry raw tool results, which saves tokens and keeps injected email text from persisting
+verbatim in history. The stored assistant turn is the model's own answer, which may summarize email content, and
+it is replayed for `history-turns` turns; `/reset` clears it.
 
 **D9. Single-threaded scheduler.** `spring.task.scheduling.pool.size: 1`, so the incremental sync and the
 daily reconciliation never run concurrently, never open two sessions on the same account at once and never race

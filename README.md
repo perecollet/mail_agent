@@ -1,12 +1,14 @@
 # Mail Agent
 
+[![CI](https://github.com/perecollet/mail_agent/actions/workflows/ci.yml/badge.svg)](https://github.com/perecollet/mail_agent/actions/workflows/ci.yml)
+
 A personal email agent for a homelab: it indexes several IMAP accounts into
 PostgreSQL and answers natural-language questions over Telegram, using Claude
 with tools that **only query the database**. It never sends, moves, flags or
 deletes email.
 
-> 🚧 **Work in progress.** Design, database schema and tool definitions are
-> done (phase 1). See [project status](#project-status).
+All five phases are implemented and deployed with Docker Compose: see
+[project status](#project-status).
 
 ## What it does
 
@@ -104,10 +106,17 @@ Everything runs with Docker Compose: the app and its own PostgreSQL 17, with
 **no ports published** (the bot uses long polling).
 
 ```bash
-cp .env.example .env && chmod 600 .env   # then fill in accounts, API key and bot token
+cp .env.example .env && chmod 600 .env   # then fill in the values below
 docker compose up -d --build
 docker compose logs -f app               # the first sync starts 10 s after boot
 ```
+
+The minimum to fill in `.env`: `POSTGRES_PASSWORD`, one
+`MAILAGENT_ACCOUNTS_<n>_*` block per IMAP account (with an app-specific
+password), `ANTHROPIC_API_KEY`, `TELEGRAM_BOT_TOKEN` (a dedicated bot from
+@BotFather) and `MAILAGENT_TELEGRAM_ALLOWED_CHAT_IDS`. Everything else has a
+default in `application.yaml` and is documented in
+[`.env.example`](.env.example).
 
 The image is multi-stage and runs as a non-root user; Postgres sits on an
 internal network that only the app can reach, and only receives the database
@@ -118,6 +127,42 @@ variables from `.env`. The index lives in the `pgdata` volume
 For development, see [`CLAUDE.md`](CLAUDE.md): `./mvnw verify` runs all
 tests (Docker required) and `./mvnw spring-boot:run` runs the app against a
 local database.
+
+## Testing
+
+```bash
+./mvnw test     # unit tests, including the ArchUnit rules
+./mvnw verify   # + integration tests (Docker required)
+```
+
+- **Unit tests** cover the domain without Spring (normalization, reply
+  stripping, privacy and importance policies, cost calculation, citation
+  validation) and the agent loop against a mocked `LlmClient`: the real Claude
+  API is never called.
+- **Integration tests** run the real SQL against PostgreSQL 17 with
+  Testcontainers and the IMAP adapter against GreenMail, and check that the
+  server is left untouched (no `\Seen` flag set, nothing deleted).
+- **ArchUnit** enforces the hexagonal boundaries and that only the IMAP adapter
+  may touch Jakarta Mail, and only read-only.
+- **CI** runs `./mvnw verify` on every pull request with GitHub Actions.
+
+## Project status
+
+| Phase | Scope | Status |
+|---|---|---|
+| 1 · Design | Schema, sync algorithm, tool definitions, security model | ✅ |
+| 2 · Synchronizer | Incremental read-only IMAP sync, flags refresh, daily reconciliation, HTML/PDF text extraction | ✅ |
+| 3 · Agent | Mail queries, five tools, tool-use loop with iteration cap and daily budget, JPA audit of runs and tool calls, protected senders | ✅ |
+| 4 · Telegram | Bot with allowlist, commands, buttons to view emails and download attachments | ✅ |
+| 5 · Deployment | Dockerfile, Docker Compose with an internal database network, CI | ✅ |
+
+Known limitations:
+
+- Only INBOX and the Sent folder are indexed (configurable per account).
+- A reply without `In-Reply-To` / `References` headers is not linked to its
+  thread, so that email stays "unanswered".
+- Built for personal use: only allowlisted chats are answered, and questions
+  are processed one at a time.
 
 ## Tech stack
 
