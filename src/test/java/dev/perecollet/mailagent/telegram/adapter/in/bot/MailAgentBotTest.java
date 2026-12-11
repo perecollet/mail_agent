@@ -40,8 +40,9 @@ class MailAgentBotTest {
     private final AskAgent agent = mock(AskAgent.class);
     private final TelegramClient telegram = mock(TelegramClient.class);
     private final CommandHandler commands = mock(CommandHandler.class);
+    private final CallbackHandler callbacks = mock(CallbackHandler.class);
     private final MailAgentBot bot =
-            new MailAgentBot(agent, commands, telegram, new ReplyRenderer(), Set.of(ALLOWED));
+            new MailAgentBot(agent, commands, telegram, new ReplyRenderer(), callbacks, Set.of(ALLOWED));
 
     @Test
     void answersAnAllowedChatThroughTheAgent() throws TelegramApiException {
@@ -88,11 +89,23 @@ class MailAgentBotTest {
     void ignoresUpdatesWithoutAMessage() {
         Update update = new Update();
         update.setUpdateId(7);
-        update.setCallbackQuery(new CallbackQuery());
 
         bot.consume(update);
 
-        verifyNoInteractions(agent, telegram);
+        verifyNoInteractions(agent, telegram, callbacks);
+    }
+
+    @Test
+    void sendsButtonPressesToTheCallbackHandlerNeverToTheAgent() {
+        CallbackQuery query = new CallbackQuery();
+        Update update = new Update();
+        update.setUpdateId(8);
+        update.setCallbackQuery(query);
+
+        bot.consume(update);
+
+        verify(callbacks).handle(query);
+        verifyNoInteractions(agent);
     }
 
     @Test
@@ -165,7 +178,7 @@ class MailAgentBotTest {
         ReplyRenderer renderer = new ReplyRenderer();
         Set<Long> none = Set.of();
 
-        assertThatThrownBy(() -> new MailAgentBot(agent, commands, telegram, renderer, none))
+        assertThatThrownBy(() -> new MailAgentBot(agent, commands, telegram, renderer, callbacks, none))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 

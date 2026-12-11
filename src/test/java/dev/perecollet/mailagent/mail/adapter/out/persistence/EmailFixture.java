@@ -238,6 +238,7 @@ final class EmailFixture {
         private Long sizeBytes = 1024L;
         private boolean inline;
         private String status = "SKIPPED";
+        private String part;
 
         private Attachment(long emailId) {
             this.emailId = emailId;
@@ -255,6 +256,12 @@ final class EmailFixture {
 
         Attachment size(Long sizeBytes) {
             this.sizeBytes = sizeBytes;
+            return this;
+        }
+
+        /** IMAP part path; a fresh number by default. */
+        Attachment part(String part) {
+            this.part = part;
             return this;
         }
 
@@ -277,7 +284,7 @@ final class EmailFixture {
                     RETURNING id
                     """)
                     .param("emailId", emailId)
-                    .param("part", "p" + (++partCounter))
+                    .param("part", part != null ? part : String.valueOf(++partCounter))
                     .param("name", fileName)
                     .param("type", contentType)
                     .param("size", sizeBytes)

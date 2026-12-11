@@ -3,6 +3,7 @@ package dev.perecollet.mailagent.mail.adapter.out.persistence;
 import dev.perecollet.mailagent.mail.application.port.out.AttachmentRow;
 import dev.perecollet.mailagent.mail.application.port.out.EmailQueryRepository;
 import dev.perecollet.mailagent.mail.application.port.out.EmailRow;
+import dev.perecollet.mailagent.mail.domain.AttachmentLocation;
 import dev.perecollet.mailagent.mail.domain.Direction;
 import dev.perecollet.mailagent.mail.domain.PrivacyPolicy;
 import dev.perecollet.mailagent.mail.domain.SearchCriteria;
@@ -48,6 +49,16 @@ public class JdbcEmailQueryRepository implements EmailQueryRepository {
               JOIN email e ON e.id = a.email_id AND e.deleted_at IS NULL
              WHERE a.email_id = :emailId AND NOT a.is_inline
              ORDER BY a.id
+            """;
+
+    /** The email's own UIDVALIDITY, not the folder's: a changed one is detected against the server. */
+    private static final String FIND_ATTACHMENT_LOCATION = """
+            SELECT a.id, e.account_id, f.name AS folder_name, e.uid_validity, e.uid, a.part_path, a.file_name,
+                   a.content_type, a.size_bytes
+              FROM email_attachment a
+              JOIN email e ON e.id = a.email_id AND e.deleted_at IS NULL
+              JOIN mail_folder f ON f.id = e.folder_id
+             WHERE a.id = :id AND NOT a.is_inline
             """;
 
     private final JdbcClient jdbc;
@@ -98,6 +109,23 @@ public class JdbcEmailQueryRepository implements EmailQueryRepository {
                         rs.getString("content_type"),
                         rs.getLong("size_bytes")))
                 .list();
+    }
+
+    @Override
+    public Optional<AttachmentLocation> findAttachmentLocation(long attachmentId) {
+        return jdbc.sql(FIND_ATTACHMENT_LOCATION)
+                .param("id", attachmentId)
+                .query((rs, rowNum) -> new AttachmentLocation(
+                        rs.getLong("id"),
+                        rs.getString("account_id"),
+                        rs.getString("folder_name"),
+                        rs.getLong("uid_validity"),
+                        rs.getLong("uid"),
+                        rs.getString("part_path"),
+                        rs.getString("file_name"),
+                        rs.getString("content_type"),
+                        rs.getObject("size_bytes", Long.class)))
+                .optional();
     }
 
     /**

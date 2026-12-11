@@ -13,6 +13,7 @@ import static org.mockito.Mockito.when;
 import dev.perecollet.mailagent.mail.application.port.out.AttachmentRow;
 import dev.perecollet.mailagent.mail.application.port.out.EmailQueryRepository;
 import dev.perecollet.mailagent.mail.application.port.out.EmailRow;
+import dev.perecollet.mailagent.mail.domain.AttachmentLocation;
 import dev.perecollet.mailagent.mail.domain.DayDigest;
 import dev.perecollet.mailagent.mail.domain.DayDigestCriteria;
 import dev.perecollet.mailagent.mail.domain.Direction;
@@ -173,6 +174,42 @@ class MailQueryServiceTest {
         List<UnansweredItem> items = service.find(new UnansweredCriteria(null, null, null, null, null, 2));
 
         assertThat(items).extracting(i -> i.email().id()).containsExactly(1L, 2L);
+    }
+
+    // --- view and locate (owner only) -------------------------------------------------------------------------
+
+    @Test
+    void viewShowsAProtectedEmailInFullToTheOwner() {
+        when(repository.findEmail(1)).thenReturn(Optional.of(protectedRow(1)));
+        when(repository.findAttachments(1)).thenReturn(List.of(
+                new AttachmentRow(7, 1, "statement.pdf", "application/pdf", 2048)));
+
+        EmailDetail detail = service.view(1).orElseThrow();
+
+        assertThat(detail.sender()).isEqualTo("alerts@bank.example");
+        assertThat(detail.subject()).isEqualTo("Subject 1");
+        assertThat(detail.bodyStripped()).isEqualTo("Body 1");
+        assertThat(detail.attachments()).extracting(a -> a.filename()).containsExactly("statement.pdf");
+    }
+
+    @Test
+    void viewCutsALongBodyAndIsEmptyForAnUnknownEmail() {
+        when(repository.findEmail(1)).thenReturn(Optional.of(withBody(plain(1), "x".repeat(5000), false)));
+        when(repository.findEmail(99)).thenReturn(Optional.empty());
+
+        assertThat(service.view(1).orElseThrow().bodyStripped()).hasSize(4000);
+        assertThat(service.view(99)).isEmpty();
+    }
+
+    @Test
+    void locateReturnsTheRepositoryLocation() {
+        AttachmentLocation location = new AttachmentLocation(
+                7, "main", "INBOX", 1, 42, "2", "invoice.pdf", "application/pdf", 2048L);
+        when(repository.findAttachmentLocation(7)).thenReturn(Optional.of(location));
+        when(repository.findAttachmentLocation(8)).thenReturn(Optional.empty());
+
+        assertThat(service.locate(7)).contains(location);
+        assertThat(service.locate(8)).isEmpty();
     }
 
     // --- get -------------------------------------------------------------------------------------------------

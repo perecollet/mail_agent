@@ -10,13 +10,18 @@ import dev.perecollet.mailagent.sync.domain.MailboxStatus;
 import jakarta.mail.FetchProfile;
 import jakarta.mail.Flags;
 import jakarta.mail.Folder;
+import jakarta.mail.FolderNotFoundException;
 import jakarta.mail.Message;
 import jakarta.mail.MessageRemovedException;
 import jakarta.mail.MessagingException;
+import jakarta.mail.Multipart;
+import jakarta.mail.Part;
 import jakarta.mail.Store;
 import jakarta.mail.UIDFolder;
 import jakarta.mail.search.ComparisonTerm;
 import jakarta.mail.search.ReceivedDateTerm;
+import java.io.IOException;
+import java.io.InputStream;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -28,6 +33,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import org.eclipse.angus.mail.gimap.GmailFolder;
 import org.eclipse.angus.mail.imap.IMAPFolder;
 import org.slf4j.Logger;
@@ -52,6 +58,9 @@ final class AngusMailboxSession implements MailboxSession {
 
     /** Headers {@code MimeParser} reads, prefetched with the envelope. */
     private static final List<String> HEADERS = List.of("Message-ID", "In-Reply-To", "References", "List-Unsubscribe");
+
+    /** Largest {@code maxBytes} of {@link #fetchPart}: one more byte is read, and arrays stop near the int limit. */
+    static final int MAX_PART_BYTES = Integer.MAX_VALUE - 16;
 
     private final String accountId;
     private final Store store;
@@ -190,6 +199,87 @@ final class AngusMailboxSession implements MailboxSession {
             }
             return flags;
         });
+    }
+
+    @Override
+    public Optional<byte[]> fetchPart(FolderRef folder, long uidValidity, long uid, String partPath, int maxBytes) {
+        Objects.requireNonNull(partPath, "partPath");
+        if (maxBytes < 0 || maxBytes > MAX_PART_BYTES) {
+            throw new IllegalArgumentException("maxBytes out of range: " + maxBytes);
+        }
+        return call("fetch part", folder, () -> {
+            IMAPFolder imapFolder;
+            try {
+                imapFolder = open(folder);
+            } catch (FolderNotFoundException e) {
+                return Optional.empty();
+            }
+            if (imapFolder.getUIDValidity() != uidValidity) {
+                return Optional.empty();
+            }
+            try {
+                Message message = imapFolder.getMessageByUID(uid);
+                if (message == null || message.isExpunged()) {
+                    return Optional.empty();
+                }
+                Part part = part(message, partPath);
+                if (part == null) {
+                    return Optional.empty();
+                }
+                // peek=true in the session properties: the part is fetched with BODY.PEEK[partPath]
+                try (InputStream in = part.getInputStream()) {
+                    return Optional.of(in.readNBytes(maxBytes + 1));
+                } catch (IOException e) {
+                    // no cause: its message may carry server text; the type is enough to diagnose
+                    throw new MessagingException("Reading the part failed: " + e.getClass().getSimpleName());
+                }
+            } catch (MessageRemovedException e) {
+                log.debug("Account {}: message uid {} expunged while reading a part", accountId, uid);
+                return Optional.empty();
+            }
+        });
+    }
+
+    /**
+     * The part at {@code partPath}, numbered as {@code MimeParser} numbers them: the children of a multipart at
+     * path {@code p} are {@code p.1}, {@code p.2}…, and the body of a single-part message is {@code 1}. Null if the
+     * path does not exist in the message.
+     */
+    static Part part(Message message, String partPath) throws MessagingException {
+        Part current = message;
+        String[] indexes = partPath.split("\\.", -1);
+        for (int level = 0; level < indexes.length; level++) {
+            int index;
+            try {
+                index = Integer.parseInt(indexes[level]);
+            } catch (NumberFormatException e) {
+                return null;
+            }
+            if (index < 1) {
+                return null;
+            }
+            Object content = current.isMimeType("multipart/*") ? content(current) : null;
+            if (content instanceof Multipart multipart) {
+                if (index > multipart.getCount()) {
+                    return null;
+                }
+                current = multipart.getBodyPart(index - 1);
+            } else if (level == 0 && index == 1) {
+                // a single-part message: its body is part 1 and it has no other part
+                current = message;
+            } else {
+                return null;
+            }
+        }
+        return current;
+    }
+
+    private static Object content(Part part) throws MessagingException {
+        try {
+            return part.getContent();
+        } catch (IOException e) {
+            throw new MessagingException("Reading the MIME structure failed: " + e.getClass().getSimpleName());
+        }
     }
 
     @Override

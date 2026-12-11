@@ -48,9 +48,21 @@ public class ReplyRenderer {
             case BUDGET_EXCEEDED -> BUDGET_EXCEEDED;
             case FAILED, RUNNING -> FAILED;
         };
-        List<String> chunks = split(text);
         // AgentReply guarantees that only an answer carries references; RUNNING never reaches here.
-        InlineKeyboardMarkup buttons = buttons(reply.references());
+        return render(chatId, text, reply.references());
+    }
+
+    /**
+     * The messages that show {@code text} in {@code chatId}, split as needed, with one button per reference on the
+     * last message; never empty. Used for the bot's own content, such as an email opened with "view email".
+     */
+    public List<SendMessage> render(long chatId, String text, List<Reference> references) {
+        Objects.requireNonNull(text, "text");
+        List<String> chunks = split(text);
+        if (chunks.isEmpty()) {
+            throw new IllegalArgumentException("text must not be blank");
+        }
+        InlineKeyboardMarkup buttons = buttons(references);
         List<SendMessage> messages = new ArrayList<>(chunks.size());
         for (int i = 0; i < chunks.size(); i++) {
             boolean last = i == chunks.size() - 1;

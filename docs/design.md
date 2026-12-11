@@ -60,7 +60,8 @@ dev.perecollet.mailagent
 │   ├── SchedulingConfig               @EnableScheduling (single-thread pool, design D9)
 │   ├── SyncConfig                     MailAccounts, SyncSettings, ImapSettings, MessageNormalizer and the
 │   │                                  SyncMailbox, ReconcileMailbox, CleanupSyncRuns and GetSyncStatus use
-│   │                                  cases, built from mailagent.*
+│   │                                  cases, built from mailagent.*; AttachmentFetcher as telegram's
+│   │                                  AttachmentDownloader
 │   └── MailConfig                     PrivacyPolicy (from mailagent.privacy), ImportancePolicy,
 │                                      JdbcEmailQueryRepository (own addresses = every account's addresses)
 │                                      and MailQueryService
@@ -74,12 +75,13 @@ dev.perecollet.mailagent
 ├── mail/                              read side: queries over the indexed mailbox
 │   ├── domain/
 │   │   ├── EmailView (sealed): EmailSummary, EmailDetail, ProtectedEmail      (read projections)
-│   │   ├── AttachmentRef, ThreadView, UnansweredItem, DayDigest, Direction
+│   │   ├── AttachmentRef, AttachmentLocation, ThreadView, UnansweredItem, DayDigest, Direction
 │   │   ├── SearchCriteria, UnansweredCriteria, DayDigestCriteria, QueryLimits (validated tool input)
 │   │   ├── PrivacyPolicy, Participants        is an email protected? → decides redaction (D6)
 │   │   └── ImportancePolicy, ImportanceSignals non-AI importance heuristic (D7)
 │   ├── application/
-│   │   ├── port/in/   SearchEmails, GetEmail, GetThread, FindUnanswered, GetDayDigest
+│   │   ├── port/in/   SearchEmails, GetEmail, GetThread, FindUnanswered, GetDayDigest (agent tools, redacted);
+│   │   │              ViewEmail, LocateAttachment (Telegram buttons only, owner-only, not redacted)
 │   │   ├── port/out/  EmailQueryRepository, EmailRow, AttachmentRow
 │   │   └── service/   MailQueryService
 │   └── adapter/out/persistence/
@@ -108,7 +110,7 @@ dev.perecollet.mailagent
 │   └── adapter/
 │       ├── in/scheduler/   SyncScheduler                      (@Scheduled)
 │       └── out/
-│           ├── imap/         AngusMailServerReader, AngusMailboxSession, ImapSettings, MimeParser, HtmlToText (implements HtmlTextConverter), PdfTextExtractor, AttachmentFetcher (#37)
+│           ├── imap/         AngusMailServerReader, AngusMailboxSession, ImapSettings, MimeParser, HtmlToText (implements HtmlTextConverter), PdfTextExtractor, AttachmentFetcher (implements telegram's AttachmentDownloader)
 │           └── persistence/  JdbcEmailStore, JdbcSyncStateRepository
 │
 ├── agent/                             tool-use loop
@@ -135,13 +137,13 @@ dev.perecollet.mailagent
 │                         Spring Data repositories
 │
 └── telegram/                          user interface
-    ├── application/port/out/  AttachmentDownloader   (implemented by sync.adapter.out.imap: the only out port used across contexts)
+    ├── application/port/out/  AttachmentDownloader, AttachmentDownloadException   (implemented by sync.adapter.out.imap: the only out port used across contexts)
     └── adapter/in/bot/
         ├── MailAgentBot               long polling consumer, chat ID allowlist, calls AskAgent or CommandHandler
         ├── TelegramBotRunner          SmartLifecycle: registers the bot on start, stops polling on shutdown
         ├── TelegramBotSettings        token (hidden in toString) and allowlist
         ├── CommandHandler             /reset, /coste, /estado, /help (ResetConversation, GetSpending, GetSyncStatus)
-        ├── CallbackHandler            "view email" and "download attachment" buttons     (#37)
+        ├── CallbackHandler            "view email" and "download attachment" buttons
         └── ReplyRenderer              plain text, no link previews, buttons
 ```
 
@@ -160,6 +162,8 @@ Packages are created when their first class is written; the tree above is the ta
 - Only `sync.adapter.out.imap` imports `jakarta.mail..` and `org.eclipse.angus..`.
 - Only `agent.adapter.out.anthropic` imports `com.anthropic..`.
 - Only `telegram.adapter..` imports `org.telegram..`.
+- The `agent` context never uses `ViewEmail`, `LocateAttachment` or `telegram.application.port.out`: they serve the
+  bot's buttons, are not redacted (D6) and must never feed the model.
 - JPA (`jakarta.persistence..`, `org.hibernate..`, `org.springframework.data.jpa..`) is only used in
   `agent.adapter.out.persistence`.
 - JDBC (`java.sql..`, `javax.sql..`, `org.springframework.jdbc..`) is only used in `..adapter.out.persistence..`
@@ -685,11 +689,24 @@ question → check daily budget
   kind (email or attachment); unknown, non-numeric or out-of-range ids are removed from the text together with the
   space before them; repeated citations of the same email or attachment share one number. Text that is not a
   citation (e.g. `[[note:1]]` or an unclosed `[[mail:1`) is left as it is.
-- **"View email" button:** reads from Postgres and shows the content without going through Claude. Works for
-  protected emails too.
-- **"Download attachment" button:** `AttachmentDownloader` opens the folder read-only, checks UIDVALIDITY is
-  unchanged, fetches the MIME part with `BODY.PEEK` and sends it with `sendDocument` (50 MB limit). If the email
-  is no longer on the server it answers "no longer available". The model is never involved.
+- **Buttons (`CallbackHandler`):** a press is handled only when it comes from an allowlisted user in their private
+  chat, on a message the bot can still read, and its `callback_data` (`m:<id>` / `a:<id>`, positive id) is one of
+  the buttons of that same message as Telegram reports it. The bot only puts buttons for ids a tool returned in the
+  run (or for the attachments of an email it showed), so a forged `callback_data` with any other id is refused.
+  Every press is answered (`answerCallbackQuery`) so the button stops loading; logs carry ids and exception types
+  only.
+- **"View email" button:** `ViewEmail` reads from Postgres and shows headers, account, the body (cut to 4,000
+  characters) and the attachment list as plain text, with one "download" button per attachment, without going
+  through Claude. Works for protected emails too: the allowlisted user owns the mailbox.
+- **"Download attachment" button:** `LocateAttachment` gives account, folder, the email's UIDVALIDITY and UID and the
+  part path; an attachment whose stored (encoded) size exceeds 3/2 of 50 MB is refused before connecting.
+  `AttachmentDownloader` (`AttachmentFetcher`, one short IMAP session per download) opens the folder read-only,
+  checks UIDVALIDITY is unchanged, fetches the MIME part with `BODY.PEEK` (reading at most 50 MB + 1 decoded bytes)
+  and the bot sends it with `sendDocument` (Telegram's 50 MB limit), with a sanitized file name and no caption. If
+  the attachment is no longer indexed or no longer on the server (account removed, folder gone, UIDVALIDITY changed,
+  message deleted, no such part) it answers "no longer available"; server failures get a "try later" notice
+  without details. The model is never involved. The download runs on the bot's single update thread, like a
+  question: the bot answers nothing else until it ends, and holds up to 50 MB in memory meanwhile.
 - **Output:** plain text (no `parse_mode`) with link previews disabled (`link_preview_options.is_disabled`) on
   every message, which closes the exfiltration channel of link previews.
 - **Commands** (`CommandHandler`, Spanish names, plain text; the `@botname` suffix and arguments are ignored):

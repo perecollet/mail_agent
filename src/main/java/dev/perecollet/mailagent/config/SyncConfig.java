@@ -1,5 +1,6 @@
 package dev.perecollet.mailagent.config;
 
+import dev.perecollet.mailagent.sync.adapter.out.imap.AttachmentFetcher;
 import dev.perecollet.mailagent.sync.adapter.out.imap.ImapSettings;
 import dev.perecollet.mailagent.sync.application.port.in.CleanupSyncRuns;
 import dev.perecollet.mailagent.sync.application.port.in.GetSyncStatus;
@@ -17,6 +18,7 @@ import dev.perecollet.mailagent.sync.domain.HtmlTextConverter;
 import dev.perecollet.mailagent.sync.domain.MailAccount;
 import dev.perecollet.mailagent.sync.domain.MailAccounts;
 import dev.perecollet.mailagent.sync.domain.MessageNormalizer;
+import dev.perecollet.mailagent.telegram.application.port.out.AttachmentDownloader;
 import java.time.Clock;
 import java.util.stream.Collectors;
 import org.springframework.context.annotation.Bean;
@@ -24,8 +26,9 @@ import org.springframework.context.annotation.Configuration;
 
 /**
  * Wires the sync context from {@code mailagent.*}: the configured accounts, the settings of the use cases and the
- * IMAP adapter, the message normalizer and the sync, reconciliation, run-cleanup and sync-status use cases. Domain and
- * application classes stay free of Spring; they are built here.
+ * IMAP adapter, the message normalizer, the sync, reconciliation, run-cleanup and sync-status use cases and the
+ * attachment downloader the Telegram bot uses. Domain and application classes stay free of Spring; they are built
+ * here.
  */
 @Configuration(proxyBeanMethods = false)
 public class SyncConfig {
@@ -72,6 +75,12 @@ public class SyncConfig {
             SyncStateRepository syncStateRepository,
             Clock clock) {
         return new MailboxReconcileService(mailServerReader, emailStore, syncStateRepository, clock);
+    }
+
+    /** Telegram's out port, implemented by the IMAP adapter (design §9): the only out port used across contexts. */
+    @Bean
+    AttachmentDownloader attachmentDownloader(MailServerReader mailServerReader, MailAccounts mailAccounts) {
+        return new AttachmentFetcher(mailServerReader, mailAccounts);
     }
 
     @Bean

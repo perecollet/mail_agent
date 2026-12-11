@@ -3,7 +3,10 @@ package dev.perecollet.mailagent.telegram.adapter.in.bot;
 import dev.perecollet.mailagent.agent.application.port.in.AskAgent;
 import dev.perecollet.mailagent.agent.application.port.in.GetSpending;
 import dev.perecollet.mailagent.agent.application.port.in.ResetConversation;
+import dev.perecollet.mailagent.mail.application.port.in.LocateAttachment;
+import dev.perecollet.mailagent.mail.application.port.in.ViewEmail;
 import dev.perecollet.mailagent.sync.application.port.in.GetSyncStatus;
+import dev.perecollet.mailagent.telegram.application.port.out.AttachmentDownloader;
 import java.time.ZoneId;
 import java.util.Objects;
 import org.slf4j.Logger;
@@ -34,14 +37,18 @@ public final class TelegramBotRunner implements SmartLifecycle {
 
     /**
      * A runner for a bot that answers the allowed chats of {@code settings}: questions through {@code agent},
-     * commands through the other use cases, with dates shown in {@code zone}.
+     * commands through the other use cases, with dates shown in {@code zone}, and buttons with {@code viewEmail},
+     * {@code locateAttachment} and {@code downloader}.
      */
     public static TelegramBotRunner create(TelegramBotSettings settings, AskAgent agent,
-            ResetConversation resetConversation, GetSpending getSpending, GetSyncStatus getSyncStatus, ZoneId zone) {
+            ResetConversation resetConversation, GetSpending getSpending, GetSyncStatus getSyncStatus, ZoneId zone,
+            ViewEmail viewEmail, LocateAttachment locateAttachment, AttachmentDownloader downloader) {
+        var telegram = new OkHttpTelegramClient(settings.botToken());
         var renderer = new ReplyRenderer();
         var commands = new CommandHandler(resetConversation, getSpending, getSyncStatus, renderer, zone);
-        var bot = new MailAgentBot(agent, commands, new OkHttpTelegramClient(settings.botToken()), renderer,
-                settings.allowedChatIds());
+        var callbacks = new CallbackHandler(
+                viewEmail, locateAttachment, downloader, telegram, renderer, settings.allowedChatIds());
+        var bot = new MailAgentBot(agent, commands, telegram, renderer, callbacks, settings.allowedChatIds());
         return new TelegramBotRunner(settings.botToken(), bot);
     }
 

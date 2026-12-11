@@ -4,9 +4,12 @@ import dev.perecollet.mailagent.mail.application.port.in.FindUnanswered;
 import dev.perecollet.mailagent.mail.application.port.in.GetDayDigest;
 import dev.perecollet.mailagent.mail.application.port.in.GetEmail;
 import dev.perecollet.mailagent.mail.application.port.in.GetThread;
+import dev.perecollet.mailagent.mail.application.port.in.LocateAttachment;
 import dev.perecollet.mailagent.mail.application.port.in.SearchEmails;
+import dev.perecollet.mailagent.mail.application.port.in.ViewEmail;
 import dev.perecollet.mailagent.mail.application.port.out.EmailQueryRepository;
 import dev.perecollet.mailagent.mail.application.port.out.EmailRow;
+import dev.perecollet.mailagent.mail.domain.AttachmentLocation;
 import dev.perecollet.mailagent.mail.domain.AttachmentRef;
 import dev.perecollet.mailagent.mail.domain.DayDigest;
 import dev.perecollet.mailagent.mail.domain.DayDigestCriteria;
@@ -48,9 +51,13 @@ import java.util.stream.Stream;
  * this service through account/date listings, the day digest or a thread, and reveals only id, date and account.
  * For a protected email the attachments are never read and {@link ImportancePolicy} is never consulted.
  *
+ * <p>{@link #view} and {@link #locate} serve the bot's buttons on behalf of the user (design §9) and are not
+ * redacted; they never reach the model.
+ *
  * <p>Dates use the clock's zone. Truncation happens here. Nothing here logs email data.
  */
-public class MailQueryService implements SearchEmails, GetEmail, GetThread, FindUnanswered, GetDayDigest {
+public class MailQueryService
+        implements SearchEmails, GetEmail, GetThread, FindUnanswered, GetDayDigest, ViewEmail, LocateAttachment {
 
     static final int LIST_SNIPPET_CHARS = 200;
     static final int THREAD_SNIPPET_CHARS = 500;
@@ -82,6 +89,18 @@ public class MailQueryService implements SearchEmails, GetEmail, GetThread, Find
     @Override
     public Optional<EmailView> get(long id) {
         return repository.findEmail(id).map(this::detailOrProtected);
+    }
+
+    /** Owner only: not redacted (design §9). */
+    @Override
+    public Optional<EmailDetail> view(long id) {
+        return repository.findEmail(id).map(this::detail);
+    }
+
+    /** Owner only: not redacted (design §9). */
+    @Override
+    public Optional<AttachmentLocation> locate(long attachmentId) {
+        return repository.findAttachmentLocation(attachmentId);
     }
 
     @Override
@@ -181,6 +200,11 @@ public class MailQueryService implements SearchEmails, GetEmail, GetThread, Find
         if (isProtected(row)) {
             return protectedEmail(row);
         }
+        return detail(row);
+    }
+
+    /** The whole detail, attachments included; callers decide whether the row may be shown. */
+    private EmailDetail detail(EmailRow row) {
         String body = cut(row.bodyStripped(), EmailDetail.MAX_BODY_CHARS);
         boolean cutHere = row.bodyStripped() != null && body.length() < row.bodyStripped().length();
         List<AttachmentRef> attachments = repository.findAttachments(row.id()).stream()

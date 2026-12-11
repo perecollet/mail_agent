@@ -6,7 +6,10 @@ import static org.mockito.Mockito.mock;
 import dev.perecollet.mailagent.agent.application.port.in.AskAgent;
 import dev.perecollet.mailagent.agent.application.port.in.GetSpending;
 import dev.perecollet.mailagent.agent.application.port.in.ResetConversation;
+import dev.perecollet.mailagent.mail.application.port.in.LocateAttachment;
+import dev.perecollet.mailagent.mail.application.port.in.ViewEmail;
 import dev.perecollet.mailagent.sync.application.port.in.GetSyncStatus;
+import dev.perecollet.mailagent.telegram.application.port.out.AttachmentDownloader;
 import dev.perecollet.mailagent.telegram.adapter.in.bot.TelegramBotRunner;
 import java.time.Clock;
 import java.util.Set;
@@ -95,6 +98,21 @@ class TelegramConfigTest {
         @Bean
         Clock clock() {
             return Clock.systemUTC();
+        }
+
+        @Bean
+        ViewEmail viewEmail() {
+            return mock(ViewEmail.class);
+        }
+
+        @Bean
+        LocateAttachment locateAttachment() {
+            return mock(LocateAttachment.class);
+        }
+
+        @Bean
+        AttachmentDownloader attachmentDownloader() {
+            return mock(AttachmentDownloader.class);
         }
     }
 
