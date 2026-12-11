@@ -16,18 +16,18 @@ x-logging: &logging
     max-file: "3"
 
 services:
-  app:
+  mail-agent:
     build: .
     image: mail-agent:latest
     restart: unless-stopped
     logging: *logging
     env_file: .env
     environment:
-      # The database is the "postgres" service, whatever .env says for running from the IDE.
-      MAILAGENT_DB_HOST: postgres
+      # The database is the "mail-agent-db" service, whatever .env says for running from the IDE.
+      MAILAGENT_DB_HOST: mail-agent-db
       MAILAGENT_DB_PORT: "5432"
     depends_on:
-      postgres:
+      mail-agent-db:
         condition: service_healthy
     networks:
       - db
@@ -42,7 +42,7 @@ services:
     labels:
       autoheal: "true"   # restarted by the homelab's autoheal container when the healthcheck fails
 
-  postgres:
+  mail-agent-db:
     image: postgres:17
     restart: unless-stopped
     logging: *logging

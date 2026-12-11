@@ -108,7 +108,7 @@ Everything runs with Docker Compose: the app and its own PostgreSQL 17, with
 ```bash
 cp .env.example .env && chmod 600 .env   # then fill in the values below
 docker compose up -d --build
-docker compose logs -f app               # the first sync starts 10 s after boot
+docker compose logs -f mail-agent        # the first sync starts 10 s after boot
 ```
 
 The minimum to fill in `.env`: `POSTGRES_PASSWORD`, one
