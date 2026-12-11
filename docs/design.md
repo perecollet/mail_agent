@@ -766,7 +766,7 @@ variables (the `.env` file, loaded by Docker Compose or by the shell), bound thr
 POSTGRES_DB=mailagent
 POSTGRES_USER=mailagent
 POSTGRES_PASSWORD=...
-MAILAGENT_DB_HOST=postgres      # localhost when running from the IDE
+MAILAGENT_DB_HOST=mail-agent-db # localhost when running from the IDE
 ```
 
 **Accounts** (one block per account, numbered from 0 without gaps):
@@ -841,13 +841,13 @@ empty account list fails at startup. Each phase adds its own record (e.g. `maila
   Boot layers; the runtime stage (`eclipse-temurin:25-jre`) copies the layers least-changing first and runs
   as the unprivileged `mailagent` user (uid 10001). The JVM is PID 1 (exec form) so `SIGTERM` shuts it
   down gracefully. `.dockerignore` keeps `.env` and `.git` out of the build context.
-- **Compose** (`compose.yaml`): the `app` service and its own `postgres:17`, with **no published ports**.
-  Two networks: `db` (`internal: true`, no route outside Docker) joins app and Postgres; `egress` gives the
+- **Compose** (`compose.yaml`): the `mail-agent` service and its own `postgres:17`, with **no published ports**.
+  Two networks: `db` (`internal: true`, no route outside Docker) joins mail-agent and mail-agent-db; `egress` gives the
   app the outbound traffic it needs: the IMAP servers, `api.anthropic.com` and the Telegram API (long
   polling, so nothing listens for the internet). Compose does not restrict egress to those hosts; that is
   left to the host firewall. Postgres is only on `db`.
 - **Configuration:** the app reads the whole `.env` (`env_file`), with `MAILAGENT_DB_HOST` forced to the
-  `postgres` service. Postgres receives only `POSTGRES_DB`, `POSTGRES_USER` and `POSTGRES_PASSWORD`, so the
+  `mail-agent-db` service. Postgres receives only `POSTGRES_DB`, `POSTGRES_USER` and `POSTGRES_PASSWORD`, so the
   IMAP passwords and API keys never reach that container. Data lives in the `pgdata` volume.
 - **Logs:** both services use the `json-file` driver with rotation (3 × 10 MB).
 - **Hardening:** the app container runs with a read-only root filesystem (`/tmp` as tmpfs), all
