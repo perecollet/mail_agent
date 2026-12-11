@@ -698,6 +698,7 @@ an injection could achieve:
 | Credentials or mail in cleartext on the wire | Implicit TLS (`imaps`/`gimaps`) or, for `ssl=false` accounts, plain `imap` with STARTTLS required (`starttls.enable`, `starttls.required`); server identity is always checked. The only opt-out is a package-private, test-only `ImapSettings` factory for GreenMail, not a setting |
 | Credential leaks | Secrets only in `.env` (git-ignored, `chmod 600`); records holding credentials override `toString()` |
 | Email content in logs or `sync_run` | PgJDBC `logServerErrorDetail=false`: a constraint violation never echoes the failing row (subject, body) in the exception message that is logged and stored in `sync_run.error_message` |
+| Email content in IMAP errors | `AngusMailboxSession` and `AngusMailServerReader` drop the Angus/Jakarta Mail exception (`ImapFailure`): server replies can repeat the login, folder names, search terms or message data. The `MailServerException` names the operation, account and folder (or host), plus the class names of the library exception chain and, if present, a standard IMAP response code from a fixed allowlist (e.g. `[OVERQUOTA]`); never the library messages or the cause, so nothing reaches the logs or `sync_run.error_message` through the stack trace |
 
 ## 11. Configuration
 
