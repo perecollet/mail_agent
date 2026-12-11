@@ -1,5 +1,6 @@
 package dev.perecollet.mailagent.mail.adapter.out.persistence;
 
+import dev.perecollet.mailagent.mail.domain.PrivacyPolicy;
 import dev.perecollet.mailagent.mail.domain.SearchCriteria;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -15,6 +16,11 @@ import java.util.Objects;
  * parameter value, never in the SQL. Account, {@code to} and date filters come from {@link SqlFilters}. The
  * {@code from} and {@code subject} expressions are byte-for-byte those of the V1 trigram indexes
  * ({@code ix_email_from_trgm}, {@code ix_email_subject_trgm}) so the planner can use them.
+ *
+ * <p>Protected emails (design D6) match only queries filtered by nothing but account and dates, the fields their
+ * redacted form shows. Any other filter ({@code from}, {@code to}, {@code subject}, {@code text},
+ * {@code direction}, {@code unreadOnly}, {@code hasAttachments}) leaves them out in SQL, so the model cannot probe a
+ * protected email's content or metadata by watching whether it is returned.
  *
  * <p>Shape: filter, then deduplicate by Message-ID (design D5; the lowest id, i.e. the first copy ingested, wins;
  * rows without Message-ID never collapse), then order and limit, and only then compute the importance signals
@@ -38,11 +44,15 @@ record SearchSql(String sql, Map<String, Object> params) {
         params = Map.copyOf(params);
     }
 
-    static SearchSql of(SearchCriteria criteria, ZoneId zone, List<String> ownAddresses) {
+    static SearchSql of(SearchCriteria criteria, ZoneId zone, List<String> ownAddresses, PrivacyPolicy privacy) {
         Objects.requireNonNull(criteria, "criteria");
         Objects.requireNonNull(zone, "zone");
+        Objects.requireNonNull(privacy, "privacy");
         Map<String, Object> params = new LinkedHashMap<>();
         List<String> filters = buildFilters(criteria, zone, params);
+        if (filtersBeyondRedaction(criteria)) {
+            PrivacySql.excludeProtected(privacy, filters, params);
+        }
         params.put("own", ownAddresses.toArray(String[]::new));
         params.put("limit", criteria.limit());
         String sql = EmailSql.deduplicatedPage("", EmailSql.bodyLeft(SNIPPET_SOURCE_CHARS),
@@ -52,6 +62,17 @@ record SearchSql(String sql, Map<String, Object> params) {
                 ":limit",
                 "e.received_at DESC, e.id DESC");
         return new SearchSql(sql, params);
+    }
+
+    /** Whether a filter looks at anything a protected email's redacted form does not show (account, date). */
+    static boolean filtersBeyondRedaction(SearchCriteria criteria) {
+        return criteria.from() != null
+                || criteria.to() != null
+                || criteria.subject() != null
+                || criteria.text() != null
+                || criteria.direction() != null
+                || criteria.unreadOnly()
+                || criteria.hasAttachments() != null;
     }
 
     /** One fragment per filter, always starting with the deleted-row exclusion. */

@@ -1,5 +1,7 @@
 package dev.perecollet.mailagent.mail.adapter.out.persistence;
 
+import dev.perecollet.mailagent.mail.domain.PrivacyPolicy;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -75,7 +77,8 @@ record ThreadSql(String sql, Map<String, Object> params) {
                                                       AND s.received_at + interval '720 hours'
                                 AND ARRAY(SELECT a FROM unnest(ARRAY[e.from_address] || e.to_addresses
                                                                 || e.cc_addresses) AS u(a)
-                                           WHERE a IS NOT NULL AND a <> ALL (CAST(:own AS text[]))) && s.others))""";
+                                           WHERE a IS NOT NULL AND a <> ALL (CAST(:own AS text[]))) && s.others)
+                             AND %s)""".formatted(PrivacySql.NOT_PROTECTED);
 
     /** Prefer the seed's own copy, then the first copy ingested. */
     private static final String PREFER_SEED = "(e.id = :id) DESC, e.id";
@@ -95,10 +98,17 @@ record ThreadSql(String sql, Map<String, Object> params) {
      * within 720 hours of the seed, not a newsletter ({@code has_list_unsubscribe}), sharing at least one
      * participant who is not the user. No index serves {@code lower(subject_normalized)}: a scan, acceptable at
      * this size.
+     *
+     * <p>Protected emails (design D6) other than the seed are left out: the seed's subject may have been written
+     * by an attacker, and a redacted match would still reveal that a protected email shares it.
      */
-    static ThreadSql bySubject(long id, int max, List<String> ownAddresses) {
-        return new ThreadSql(page(SUBJECT_SEED, SUBJECT_MEMBERS),
-                Map.of("id", id, "max", max, "own", ownAddresses.toArray(String[]::new)));
+    static ThreadSql bySubject(long id, int max, List<String> ownAddresses, PrivacyPolicy privacy) {
+        Map<String, Object> params = new HashMap<>();
+        params.put("id", id);
+        params.put("max", max);
+        params.put("own", ownAddresses.toArray(String[]::new));
+        PrivacySql.params(privacy, params);
+        return new ThreadSql(page(SUBJECT_SEED, SUBJECT_MEMBERS), params);
     }
 
     private static String page(String with, String members) {
