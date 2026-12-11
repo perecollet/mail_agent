@@ -210,6 +210,8 @@ class ToolRegistryTest {
         "{\"day\": \"01/03/2026\"}|day must be a date YYYY-MM-DD",
         "{\"day\": \"2026-02-30\"}|day must be a date YYYY-MM-DD",
         "{\"day\": 20260301}|day must be a string",
+        "{\"day\": \"2026-03-01\\u0000\"}|day must not contain control characters",
+        "{\"day\": \"2026-03-01\", \"mode\": \"a\\u001b\"}|mode must not contain control characters",
         "{\"day\": \"2026-03-01\", \"account\": \"work\"}|account must be one of [\"gmail\",\"icloud\"]",
         "{\"day\": \"2026-03-01\", \"mode\": \"c\"}|mode must be one of [\"a\",\"b\"]",
         "{\"day\": \"2026-03-01\", \"limit\": 0}|limit must be at least 1",

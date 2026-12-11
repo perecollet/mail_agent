@@ -19,14 +19,17 @@ import dev.perecollet.mailagent.agent.domain.Conversation;
 import dev.perecollet.mailagent.agent.domain.CostCalculator;
 import dev.perecollet.mailagent.agent.domain.ReplyReferences;
 import dev.perecollet.mailagent.agent.domain.RunStatus;
+import dev.perecollet.mailagent.agent.domain.TokenUsage;
 import dev.perecollet.mailagent.agent.domain.Turn;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -34,6 +37,9 @@ import org.slf4j.LoggerFactory;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The tool-use loop of design §8.
@@ -47,10 +53,12 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li>If the cap is reached, one last call without tools asks for an answer with what the model already has
  *       ({@link RunStatus#MAX_ITERATIONS}).</li>
  *   <li>The question and the answer are stored as text turns (design D8) and the answer's citations are resolved
- *       against the ids the tools returned in this run.</li>
+ *       against the ids the tools returned in this run. A failure to store the turns is logged and the answer
+ *       still returned.</li>
  * </ol>
  *
- * <p>Every call adds its tokens and cost to the run, which is stored after each call, and is logged. A failed call
+ * <p>Every call adds its tokens and cost to the run, which is stored after each call, and is logged; so does a
+ * call whose reply could not be read, when the API reported its usage. A failed call
  * or store ends the run as {@link RunStatus#FAILED} with a generic message; nothing of it reaches the user and
  * {@link #ask} never throws for it.
  */
@@ -91,8 +99,8 @@ public class AgentService implements AskAgent {
     }
 
     @Override
-    public AgentReply ask(long chatId, String question) {
-        Objects.requireNonNull(question, "question");
+    public AgentReply ask(long chatId, String rawQuestion) {
+        String question = storable(Objects.requireNonNull(rawQuestion, "question"));
         if (question.isBlank()) {
             throw new IllegalArgumentException("question must not be blank");
         }
@@ -113,7 +121,11 @@ public class AgentService implements AskAgent {
             return run.answer(conversation, question);
         } catch (LlmException e) {
             log.warn("Agent run {} failed: {}", run == null ? "-" : run.state.id(), e.getMessage());
-            return run == null ? AgentReply.failed() : run.fail(MODEL_CALL_FAILED);
+            if (run == null) {
+                return AgentReply.failed();
+            }
+            e.usage().ifPresent(run::recordBilledFailure);
+            return run.fail(MODEL_CALL_FAILED);
         } catch (RuntimeException e) {
             log.error("Agent run {} failed", run == null ? "-" : run.state.id(), e);
             return run == null ? AgentReply.failed() : run.fail(UNEXPECTED_ERROR);
@@ -136,9 +148,12 @@ public class AgentService implements AskAgent {
         }
 
         AgentReply answer(Conversation conversation, String question) {
-            String system = SystemPrompt.build(clock.instant().atZone(clock.getZone()), settings.accountIds());
+            ZonedDateTime now = clock.instant().atZone(clock.getZone());
+            String system = SystemPrompt.build(now, settings.accountIds());
             List<LlmMessage> messages = history(conversation);
-            messages.add(LlmMessage.user(question));
+            messages.add(new LlmMessage(LlmMessage.Role.USER, List.of(
+                    new ContentBlock.Text(SystemPrompt.currentTime(now)),
+                    new ContentBlock.Text(question))));
 
             LlmResponse response = call(system, messages, toolDefinitions);
             while (response.stopReason() == LlmResponse.StopReason.TOOL_USE && !response.toolUses().isEmpty()) {
@@ -170,6 +185,25 @@ public class AgentService implements AskAgent {
             return AgentReply.failed();
         }
 
+        /**
+         * Adds a call that the API billed but whose reply could not be read, so the run's cost and the daily budget
+         * count it. Never throws: the run is failed right after.
+         */
+        void recordBilledFailure(TokenUsage usage) {
+            if (state.status() != RunStatus.RUNNING) {
+                return;
+            }
+            try {
+                BigDecimal cost = costs.cost(settings.model(), usage);
+                state = state.withIteration(usage, cost);
+                log.info("Agent run {} call {}: unreadable reply, input={} output={} cache_read={} cache_write={} "
+                        + "cost={} USD", state.id(), state.iterations(), usage.inputTokens(), usage.outputTokens(),
+                        usage.cacheReadTokens(), usage.cacheWriteTokens(), cost);
+            } catch (RuntimeException e) {
+                log.error("Agent run {} could not count a billed call", state.id(), e);
+            }
+        }
+
         private LlmResponse call(String system, List<LlmMessage> messages, List<ToolDefinition> offered) {
             LlmResponse response = llm.create(
                     new LlmRequest(settings.model(), settings.maxTokens(), system, messages, offered));
@@ -192,7 +226,7 @@ public class AgentService implements AskAgent {
                 Duration duration = Duration.ofNanos(System.nanoTime() - startNanos);
                 Integer items = result.error() ? null : returned.add(result.content());
                 runs.recordToolCall(new ToolCallAudit(
-                        state.id(), state.iterations(), toolUse.name(), auditInput(toolUse.inputJson()), items,
+                        state.id(), state.iterations(), storable(toolUse.name()), auditInput(toolUse.inputJson()), items,
                         result.error() ? null : result.content().length(), duration,
                         result.error() ? result.content() : null, start));
                 results.add(new ContentBlock.ToolResult(toolUse.id(), result.content(), result.error()));
@@ -212,7 +246,7 @@ public class AgentService implements AskAgent {
 
         private AgentReply finish(Conversation conversation, String question, LlmResponse response,
                 RunStatus status) {
-            String text = response.text();
+            String text = storable(response.text());
             if (text.isBlank()) {
                 log.warn("Agent run {} ended without text (stop={})", state.id(), response.stopReason());
                 return fail(NO_ANSWER);
@@ -222,10 +256,25 @@ public class AgentService implements AskAgent {
             AgentRun finished = state.finish(status, now);
             runs.save(finished);
             state = finished;
-            conversations.appendTurns(conversation.id(), List.of(Turn.user(question, now), Turn.assistant(text, now)));
+            storeTurns(conversation, question, text, now);
             log.info("Agent run {} {} after {} calls: {} USD (stop={})", state.id(), status, state.iterations(),
                     state.costUsd(), response.stopReason());
             return AgentReply.answer(status, resolved);
+        }
+
+        /**
+         * Stores the question and the answer. The answer is already paid for and the run complete, so a failure
+         * only costs the conversation history: it is logged and the user still gets the answer.
+         */
+        private void storeTurns(Conversation conversation, String question, String text, Instant now) {
+            try {
+                conversations.appendTurns(conversation.id(),
+                        List.of(Turn.user(question, now), Turn.assistant(text, now)));
+            } catch (RuntimeException e) {
+                // type only: a database error may echo the row, i.e. the question or the answer
+                log.warn("Agent run {}: the turns could not be stored ({}); the answer is returned without history",
+                        state.id(), e.getClass().getSimpleName());
+            }
         }
 
         /**
@@ -273,8 +322,54 @@ public class AgentService implements AskAgent {
         };
     }
 
-    /** The input as stored in the audit, which needs a non-blank value. */
-    private static String auditInput(String inputJson) {
-        return inputJson.isBlank() ? "{}" : inputJson;
+    /**
+     * The input as stored in the audit ({@code jsonb}): a non-blank JSON value whose strings and names hold no NUL
+     * and no unpaired surrogate, which Postgres rejects. Input that is not JSON is stored as a JSON string, so the
+     * audit insert can never fail the run.
+     */
+    static String auditInput(String inputJson) {
+        if (inputJson.isBlank()) {
+            return "{}";
+        }
+        try {
+            return JSON.writeValueAsString(storable(JSON.readTree(inputJson)));
+        } catch (JacksonException e) {
+            return JSON.writeValueAsString(storable(inputJson));
+        }
+    }
+
+    private static JsonNode storable(JsonNode node) {
+        if (node.isString()) {
+            return JsonNodeFactory.instance.stringNode(storable(node.stringValue()));
+        }
+        if (node.isObject()) {
+            ObjectNode copy = JsonNodeFactory.instance.objectNode();
+            for (Map.Entry<String, JsonNode> property : node.properties()) {
+                copy.set(storable(property.getKey()), storable(property.getValue()));
+            }
+            return copy;
+        }
+        if (node.isArray()) {
+            ArrayNode copy = JsonNodeFactory.instance.arrayNode();
+            for (JsonNode element : node) {
+                copy.add(storable(element));
+            }
+            return copy;
+        }
+        return node;
+    }
+
+    /** The text without NUL and unpaired surrogates, which Postgres cannot store. */
+    static String storable(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (Character.isHighSurrogate(c) && i + 1 < text.length() && Character.isLowSurrogate(text.charAt(i + 1))) {
+                out.append(c).append(text.charAt(++i));
+            } else if (c != '\0' && !Character.isSurrogate(c)) {
+                out.append(c);
+            }
+        }
+        return out.length() == text.length() ? text : out.toString();
     }
 }

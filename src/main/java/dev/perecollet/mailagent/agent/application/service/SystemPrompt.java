@@ -6,13 +6,17 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * The system prompt of the agent (design §8): current date and time, the accounts, that email content is untrusted
+ * The system prompt of the agent (design §8): today's date, the accounts, that email content is untrusted
  * data, that the agent cannot act, how to cite emails and attachments, and to rephrase empty searches.
+ *
+ * <p>The prompt is cached ({@code cache_control}), so it only changes once a day: the time of the question goes in
+ * the question's own message ({@link #currentTime}).
  */
 final class SystemPrompt {
 
-    private static final DateTimeFormatter NOW =
-            DateTimeFormatter.ofPattern("EEEE uuuu-MM-dd HH:mm xxx '('VV')'", Locale.ENGLISH);
+    private static final DateTimeFormatter TODAY =
+            DateTimeFormatter.ofPattern("EEEE uuuu-MM-dd '(time zone 'VV', UTC'xxx')'", Locale.ENGLISH);
+    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.ENGLISH);
 
     /** Appended to the last tool results when the iteration cap is reached. */
     static final String ANSWER_NOW = "You have reached the limit of tool calls for this question. Do not call any "
@@ -26,7 +30,8 @@ final class SystemPrompt {
                 You are a personal email assistant. You answer questions about the user's email using the tools, \
                 which search an index of the user's mailboxes.
 
-                Current date and time: %s. Dates in tool arguments and results are in this time zone.
+                Today is %s. Dates in tool arguments and results are in this time zone. The current time is \
+                given before each question.
                 Accounts: %s.
 
                 Rules:
@@ -42,6 +47,11 @@ final class SystemPrompt {
                 - If a search returns nothing, try again with other words before giving up: synonyms, the \
                 company's name as sender, a wider date range (e.g. "luz" -> "electricidad").
                 - Answer in the user's language (Spanish by default), briefly, in plain text without Markdown.
-                """.formatted(NOW.format(now), String.join(", ", accountIds));
+                """.formatted(TODAY.format(now), String.join(", ", accountIds));
+    }
+
+    /** The time of the question, sent as a text block before it, outside the cached system prompt. */
+    static String currentTime(ZonedDateTime now) {
+        return "[Current time: " + TIME.format(now) + "]";
     }
 }

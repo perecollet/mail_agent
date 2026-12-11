@@ -630,13 +630,21 @@ question → check daily budget
   started since midnight in `mailagent.timezone`; a refused run is stored as `BUDGET_EXCEEDED`, without opening a
   conversation. A run that starts below the budget can overshoot it by at most `max-iterations` + 1 calls. The run is stored
   before the first call and after every call (tokens and cost accumulated), so a crash never hides spend, and each
-  call is logged with its stop reason, tokens and cost. Every tool call is audited in `agent_tool_call` (iteration,
-  input, number of emails and characters returned, duration, generic error).
+  call is logged with its stop reason, tokens and cost. A call the API billed but whose reply could not be read
+  still counts: the `LlmException` carries the reported usage and it is added to the run before it fails. Every
+  tool call is audited in `agent_tool_call` (iteration, input, number of emails and characters returned, duration,
+  generic error).
+- **NUL characters:** Postgres cannot store NUL in `text` nor its `\u0000` escape in `jsonb`. Tool string
+  arguments with control characters (C0 other than tab and line breaks, DEL, C1) are rejected by the schema
+  validator; NUL and unpaired surrogates are stripped from the question, the answer and the audited tool name and
+  input (input that is not JSON is audited as a JSON string), so a model reply can never make a store fail.
 - **Last call without tools:** the API rejects `tool_use` blocks in a request without tool definitions, so for that
   call the run's tool calls and results are sent as text blocks, results marked as untrusted data, followed by an
   instruction to answer with what it has.
 - **Failures:** an `LlmException` or any unexpected error ends the run as `FAILED` with a generic message
-  (tokens and cost already spent are kept) and no turn is stored; so does a final reply without text. The caller
+  (tokens and cost already spent are kept) and no turn is stored; so does a final reply without text. Storing the
+  turns is the last step, after the run is stored as completed: if it fails, the failure is logged and the user
+  still gets the answer, which only misses from the history. The caller
   gets `AgentReply` with status `FAILED` and no text, and tells the user in its own words; `ask` never throws for a
   failed call or store. A reply cut at `max-tokens` (or a refusal) that has text is still the answer: its status is
   logged, and a half-written citation is left as plain text, never a reference.
@@ -645,8 +653,9 @@ question → check daily budget
   re-fetch a cited email by id; citations are only accepted when a tool returns that id again in the new run.
 - **Tool errors** go back to the model as `tool_result` with `is_error: true` and a generic message (no stack
   traces), so it can correct its arguments.
-- **Prompt caching:** `cache_control` on the system prompt and on the last tool definition. Cost is computed
-  from configurable per-model prices, cache reads and writes included.
+- **Prompt caching:** `cache_control` on the system prompt and on the last tool definition. The system prompt
+  only changes once a day (it holds the date, not the time), so the cached prefix survives between questions.
+  Cost is computed from configurable per-model prices, cache reads and writes included.
 - **`LlmClient` port:** one call per `create(LlmRequest)`; the request carries the model id, `max-tokens`, system
   prompt, messages (text, `tool_use` in assistant messages, `tool_result` in user messages) and tools (JSON Schema
   as text). The reply carries the stop reason (`END_TURN`, `TOOL_USE`, `MAX_TOKENS`, `REFUSAL`, `OTHER`), text and
@@ -657,10 +666,11 @@ question → check daily budget
   only applies above the model's minimum cacheable prefix, so check `cacheWrite` on the first real calls.
 - **Limits (configurable):** `max-iterations` (6), `max-tokens` (1,024), `history-turns` (6),
   `daily-budget-usd` (1.00). Once today's spend reaches the budget the bot says so and makes no API call.
-- **System prompt:** current date and time in `mailagent.timezone`, the account list, that email content is
+- **System prompt:** today's date (weekday, date, `mailagent.timezone` and its UTC offset), the account list, that email content is
   untrusted data, that it cannot take actions, that it cites emails as `[[mail:ID]]` and attachments as
   `[[att:ID]]`, and that it should rephrase empty searches (e.g. "luz" → "electricidad", or the utility's name
-  as sender).
+  as sender). The current time (`HH:mm`) goes in a text block before the question, in its user message, outside
+  the cache; it is not stored in the history.
 - **Testing:** the loop is tested with Mockito against the `LlmClient` port; the real API is never called.
 
 ## 9. Telegram

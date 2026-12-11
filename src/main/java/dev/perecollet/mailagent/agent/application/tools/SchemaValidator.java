@@ -12,7 +12,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
  * Validates tool arguments against the subset of JSON Schema the tool definitions use (design §7): a flat object
  * with {@code additionalProperties: false}, {@code required}, and properties of type {@code string},
  * {@code integer} or {@code boolean} with {@code enum}, {@code minimum}, {@code maximum} and
- * {@code format: date}.
+ * {@code format: date}. Strings must not contain control characters other than tab and line breaks.
  *
  * <p>{@link #checkSupported} rejects any other keyword at startup, so a schema can never promise a constraint that
  * is silently not enforced. Error messages name the argument and the rule, never the value sent.
@@ -130,6 +130,9 @@ final class SchemaValidator {
         if (!value.isString()) {
             throw invalid(name + " must be a string");
         }
+        if (hasControlCharacters(value.stringValue())) {
+            throw invalid(name + " must not contain control characters");
+        }
         if (property.has("enum")) {
             boolean listed = false;
             for (JsonNode allowed : property.get("enum")) {
@@ -146,6 +149,11 @@ final class SchemaValidator {
                 throw invalid(name + " must be a date YYYY-MM-DD");
             }
         }
+    }
+
+    /** Control characters other than tab and line breaks, such as NUL, which Postgres cannot store. */
+    private static boolean hasControlCharacters(String value) {
+        return value.chars().anyMatch(c -> Character.isISOControl(c) && c != '\t' && c != '\n' && c != '\r');
     }
 
     private static void checkInteger(String name, JsonNode property, JsonNode value) {
