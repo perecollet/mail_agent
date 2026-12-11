@@ -71,7 +71,7 @@ mailagent:
   # Phase 3 · agent loop (design §8). The API key comes from ANTHROPIC_API_KEY.
   # Prices in USD per million tokens; the configured model must be listed.
   agent:
-    model: claude-haiku-4-5
+    model: claude-haiku-5-5
     max-tokens: 1024
     max-iterations: 6
     history-turns: 6
@@ -82,6 +82,11 @@ mailagent:
         output-per-million: 5.00
         cache-read-per-million: 0.10
         cache-write-per-million: 1.25
+      claude-haiku-5-5:
+        input-per-million: 0.10
+        output-per-million: 0.50
+        cache-read-per-million: 0.01
+        cache-write-per-million: 0.125
     anthropic:
       api-key: ${ANTHROPIC_API_KEY:}
       timeout: PT60S

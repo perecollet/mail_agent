@@ -36,7 +36,7 @@ this document in the same pull request.
 | HTML → text | Jsoup 1.23 | |
 | PDF → text | Apache PDFBox 3.0 | Text indexing only; binaries are never stored |
 | LLM | Anthropic Java SDK (`com.anthropic:anthropic-java`) | Added in phase 3; own tool-use loop |
-| Default model | `claude-haiku-4-5` | Configurable |
+| Default model | `claude-haiku-5-5` | Configurable |
 | Telegram | TelegramBots (`telegrambots-longpolling` + `telegrambots-client`) | Added in phase 4; long polling, no inbound port |
 | Tests | JUnit 5, Mockito, AssertJ, Testcontainers 2 (Postgres), GreenMail 2.1 (IMAP), ArchUnit 1.5 | |
 
@@ -797,7 +797,7 @@ MAILAGENT_PRIVACY_EXCLUDED_ADDRESSES=someone@lawyer.example
 ```
 # Phase 3 · privacy and agent
 ANTHROPIC_API_KEY=...                       # required
-MAILAGENT_AGENT_MODEL=claude-haiku-4-5      # must have prices under mailagent.agent.pricing
+MAILAGENT_AGENT_MODEL=claude-haiku-5-5      # must have prices under mailagent.agent.pricing
 MAILAGENT_AGENT_MAX_ITERATIONS=6
 MAILAGENT_AGENT_DAILY_BUDGET_USD=1.00
 
@@ -809,7 +809,7 @@ MAILAGENT_TELEGRAM_ALLOWED_CHAT_IDS=123456789   # comma-separated; required whil
 
 **Agent** (`mailagent.agent.*`, `AgentProperties`): `model`, `max-tokens` (1024), `max-iterations` (6),
 `history-turns` (6), `daily-budget-usd` (1.00), `pricing.<model>.{input,output,cache-read,cache-write}-per-million`
-(USD; `claude-haiku-4-5` in `application.yaml`) and `anthropic.{api-key,base-url,timeout,max-retries}`. Startup
+(USD; `claude-haiku-4-5` and `claude-haiku-5-5` in `application.yaml`) and `anthropic.{api-key,base-url,timeout,max-retries}`. Startup
 fails if the configured model has no prices or `ANTHROPIC_API_KEY` is missing (the agent is always wired, even with
 the bot disabled). **Telegram** (`mailagent.telegram.*`, `TelegramProperties`):
 `enabled` (true), `bot-token`, `allowed-chat-ids`. Both records hide their secret in `toString()`.

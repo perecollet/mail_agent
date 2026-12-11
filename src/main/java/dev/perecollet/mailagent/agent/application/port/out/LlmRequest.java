@@ -9,7 +9,7 @@ import java.util.Objects;
  * <p>The adapter marks the system prompt and the last tool definition for prompt caching (design §8), so both must
  * be identical from one call to the next for the cache to hit: keep volatile data out of them where possible.
  *
- * @param model     model id, e.g. {@code claude-haiku-4-5}; also the key of its price in {@code CostCalculator}
+ * @param model     model id, e.g. {@code claude-haiku-5-5}; also the key of its price in {@code CostCalculator}
  * @param maxTokens upper bound of output tokens for this call
  * @param system    system prompt
  * @param messages  conversation so far, oldest first, starting with a user message

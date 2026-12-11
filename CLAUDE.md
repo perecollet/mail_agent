@@ -10,7 +10,7 @@ into PostgreSQL; an agent answers natural-language questions over Telegram using
 ## Stack
 
 Java 25 · Spring Boot 4.1 · PostgreSQL 17 (`unaccent`, `pg_trgm`, tsvector) · Flyway · Eclipse Angus Mail ·
-Jsoup · PDFBox · Anthropic Java SDK (default model `claude-haiku-4-5`) · TelegramBots (long polling) ·
+Jsoup · PDFBox · Anthropic Java SDK (default model `claude-haiku-5-5`) · TelegramBots (long polling) ·
 JUnit 5 · Mockito · AssertJ · Testcontainers · GreenMail · ArchUnit · Docker Compose.
 
 Spring Boot 4 and Testcontainers 2 renamed starters, modules and packages. Check the versions in `pom.xml`
