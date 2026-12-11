@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import dev.perecollet.mailagent.TestcontainersConfiguration;
 import dev.perecollet.mailagent.mail.application.port.out.EmailRow;
 import dev.perecollet.mailagent.mail.domain.Direction;
+import dev.perecollet.mailagent.mail.domain.Participants;
+import dev.perecollet.mailagent.mail.domain.PrivacyPolicy;
 import dev.perecollet.mailagent.mail.domain.SearchCriteria;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -28,6 +30,10 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class JdbcEmailQueryRepositoryIT {
 
+    /** Protects one domain and one address (design D6); every fixture address is anonymized. */
+    private static final PrivacyPolicy PRIVACY =
+            new PrivacyPolicy(List.of("bank.example"), List.of("doctor@clinic.example"));
+
     private static final ZoneId MADRID = ZoneId.of("Europe/Madrid");
 
     @Autowired
@@ -40,7 +46,7 @@ class JdbcEmailQueryRepositoryIT {
     void setUp() {
         fixture = new EmailFixture(jdbc);
         fixture.reset();
-        repository = new JdbcEmailQueryRepository(jdbc, List.of("me@example.com", "Me.Alias@Example.com"));
+        repository = new JdbcEmailQueryRepository(jdbc, List.of("me@example.com", "Me.Alias@Example.com"), PRIVACY);
     }
 
     // --- helpers ---------------------------------------------------------------------------------------------
@@ -568,19 +574,146 @@ class JdbcEmailQueryRepositoryIT {
         assertThat(subjects(crit())).containsExactly("survivor");
     }
 
-    // --- 15. constructor -------------------------------------------------------------------------------------
+    // --- 15. protected emails (design D6): never a search oracle -----------------------------------------------
+
+    /** A protected inbound email and an ordinary one carrying the same term everywhere. */
+    private void seedProtectedAndNormal() {
+        fixture.email("diagnosis results").from("alerts@bank.example", "Bank Alerts").to("me@example.com")
+                .body("your diagnosis is ready").attachmentText("diagnosis report").withAttachments()
+                .at("2026-03-10T10:00:00Z").insert();
+        fixture.email("diagnosis follow-up").from("friend@example.org", "Bank Friend").to("me@example.com")
+                .body("about the diagnosis").attachmentText("diagnosis notes").withAttachments()
+                .at("2026-03-10T11:00:00Z").insert();
+    }
+
+    @Test
+    void aProtectedEmailNeverMatchesATextOrSubjectFilter() {
+        seedProtectedAndNormal();
+
+        assertThat(subjects(text("diagnosis"))).containsExactly("diagnosis follow-up");
+        assertThat(subjects(subject("diagnosis"))).containsExactly("diagnosis follow-up");
+    }
+
+    @Test
+    void aProtectedEmailNeverMatchesASenderOrRecipientFilter() {
+        seedProtectedAndNormal();
+        fixture.email("sent to doctor").outbound().from("me@example.com", null).to("ext@example.org")
+                .cc("doctor@clinic.example").at("2026-03-10T12:00:00Z").insert();
+        fixture.email("sent to ext").outbound().from("me@example.com", null).to("ext@example.org")
+                .at("2026-03-10T13:00:00Z").insert();
+
+        assertThat(subjects(from("bank"))).containsExactly("diagnosis follow-up");
+        assertThat(subjects(from("alerts@bank.example"))).isEmpty();
+        assertThat(subjects(to("ext@example.org"))).containsExactly("sent to ext");
+        assertThat(subjects(to("me@example.com"))).containsExactly("diagnosis follow-up");
+    }
+
+    @Test
+    void aProtectedEmailNeverMatchesDirectionOrFlagFilters() {
+        seedProtectedAndNormal();
+        Crit inbound = crit();
+        inbound.direction = Direction.INBOUND;
+        Crit unread = crit();
+        unread.unreadOnly = true;
+        Crit files = crit();
+        files.hasAttachments = true;
+
+        assertThat(subjects(inbound)).containsExactly("diagnosis follow-up");
+        assertThat(subjects(unread)).containsExactly("diagnosis follow-up");
+        assertThat(subjects(files)).containsExactly("diagnosis follow-up");
+    }
+
+    @Test
+    void accountAndDateFiltersStillReturnProtectedEmailsForRedaction() {
+        seedProtectedAndNormal();
+        Crit day = between("2026-03-10", "2026-03-10");
+        day.account = "main";
+
+        assertThat(subjects(crit())).containsExactly("diagnosis follow-up", "diagnosis results");
+        assertThat(subjects(day)).containsExactly("diagnosis follow-up", "diagnosis results");
+    }
+
+    @Test
+    void theSqlExclusionAppliesThePolicyAddressRules() {
+        fixture.email("subdomain").from("Alerts@Mail.BANK.example.", null).body("probe").insert();
+        fixture.email("excluded address").from("doctor@clinic.example", null).body("probe").insert();
+        fixture.email("lookalike domain").from("alerts@notbank.example", null).body("probe").insert();
+        fixture.email("other clinic address").from("nurse@clinic.example", null).body("probe").insert();
+        fixture.email("protected only in cc").from("ext@example.org", null).cc("alerts@bank.example")
+                .body("probe").insert();
+        fixture.email("no sender").from(null, null).body("probe").insert();
+
+        assertThat(subjects(text("probe"))).containsExactlyInAnyOrder(
+                "lookalike domain", "other clinic address", "protected only in cc", "no sender");
+    }
+
+    /** The SQL exclusion and {@link PrivacyPolicy#isProtected(Participants)} must agree on every case. */
+    @Test
+    void theSqlExclusionAgreesWithThePolicyOnEveryCase() {
+        record Case(String subject, boolean outbound, String from, List<String> to, List<String> cc) {
+        }
+        List<Case> cases = List.of(
+                new Case("in plain", false, "ext@example.org", List.of("me@example.com"), List.of()),
+                new Case("in bank", false, "alerts@bank.example", List.of("me@example.com"), List.of()),
+                new Case("in sub bank", false, "x@a.b.bank.example", List.of(), List.of()),
+                new Case("in dotted", false, "x@bank.example.", List.of(), List.of()),
+                new Case("in upper", false, "DOCTOR@Clinic.Example", List.of(), List.of()),
+                new Case("in padded", false, "\tdoctor@clinic.example ", List.of(), List.of()),
+                new Case("in lookalike", false, "x@notbank.example", List.of(), List.of()),
+                new Case("in bank in to", false, "ext@example.org", List.of("alerts@bank.example"), List.of()),
+                new Case("in no at", false, "bank.example", List.of(), List.of()),
+                new Case("in double at", false, "a@bank.example@other.example", List.of(), List.of()),
+                new Case("out plain", true, "me@example.com", List.of("ext@example.org"), List.of("b@example.org")),
+                new Case("out second to", true, "me@example.com", List.of("ext@example.org", "x@bank.example"),
+                        List.of()),
+                new Case("out second cc", true, "me@example.com", List.of("ext@example.org"),
+                        List.of("b@example.org", "doctor@clinic.example")),
+                new Case("out protected sender only", true, "alerts@bank.example", List.of("ext@example.org"),
+                        List.of()));
+        for (Case c : cases) {
+            EmailFixture.Email email = fixture.email(c.subject()).from(c.from(), null).body("probe");
+            if (c.outbound()) {
+                email.outbound();
+            }
+            if (!c.to().isEmpty()) {
+                email.to(c.to().toArray(String[]::new));
+            }
+            if (!c.cc().isEmpty()) {
+                email.cc(c.cc().toArray(String[]::new));
+            }
+            email.insert();
+        }
+
+        List<String> expected = cases.stream()
+                .filter(c -> !PRIVACY.isProtected(new Participants(c.from(), c.to(), c.cc(), c.outbound())))
+                .map(Case::subject)
+                .toList();
+        assertThat(expected).hasSizeBetween(1, cases.size() - 1);
+        assertThat(subjects(text("probe"))).containsExactlyInAnyOrderElementsOf(expected);
+    }
+
+    @Test
+    void withAnEmptyPolicyNothingIsExcluded() {
+        seedProtectedAndNormal();
+        JdbcEmailQueryRepository open = new JdbcEmailQueryRepository(
+                jdbc, List.of("me@example.com"), new PrivacyPolicy(List.of(), List.of()));
+
+        assertThat(open.search(text("diagnosis").build(), MADRID)).hasSize(2);
+    }
+
+    // --- 16. constructor -------------------------------------------------------------------------------------
 
     @Test
     void rejectsAnEmptyOrBlankOwnAddressList() {
-        assertThatThrownBy(() -> new JdbcEmailQueryRepository(jdbc, List.of()))
+        assertThatThrownBy(() -> new JdbcEmailQueryRepository(jdbc, List.of(), PRIVACY))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new JdbcEmailQueryRepository(jdbc, List.of(" ", "")))
+        assertThatThrownBy(() -> new JdbcEmailQueryRepository(jdbc, List.of(" ", ""), PRIVACY))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
     void ownAddressesAreTrimmedAndLowercased() {
-        JdbcEmailQueryRepository padded = new JdbcEmailQueryRepository(jdbc, List.of("  ME@Example.COM "));
+        JdbcEmailQueryRepository padded = new JdbcEmailQueryRepository(jdbc, List.of("  ME@Example.COM "), PRIVACY);
         fixture.email("direct").to("me@example.com").insert();
 
         assertThat(padded.search(subject("direct").build(), MADRID)).singleElement()

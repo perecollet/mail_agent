@@ -43,9 +43,10 @@ import java.util.stream.Stream;
  * Read-side use cases behind the agent tools (design §7).
  *
  * <p>Redaction (design D6): every list result goes through {@link #summaryOrProtected}, and {@link #get(long)}
- * checks the same {@link #isProtected} before building a detail. Filters run in the repository before redaction,
- * so a protected match only reveals that a matching email exists (id, date, account). For a protected email the
- * attachments are never read and {@link ImportancePolicy} is never consulted.
+ * checks the same {@link #isProtected} before building a detail. The repository already leaves protected emails out
+ * of queries driven by model-chosen filters (content, sender, recipient, flags), so a protected row only reaches
+ * this service through account/date listings, the day digest or a thread, and reveals only id, date and account.
+ * For a protected email the attachments are never read and {@link ImportancePolicy} is never consulted.
  *
  * <p>Dates use the clock's zone. Truncation happens here. Nothing here logs email data.
  */

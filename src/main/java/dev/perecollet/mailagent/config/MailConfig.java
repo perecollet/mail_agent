@@ -31,11 +31,12 @@ public class MailConfig {
 
     /** "The user" is every address of every configured account (design D7, direct recipient). */
     @Bean
-    EmailQueryRepository emailQueryRepository(JdbcClient jdbcClient, MailAgentProperties properties) {
+    EmailQueryRepository emailQueryRepository(
+            JdbcClient jdbcClient, MailAgentProperties properties, PrivacyPolicy privacy) {
         List<String> ownAddresses = properties.accounts().stream()
                 .flatMap(account -> account.addresses().stream())
                 .toList();
-        return new JdbcEmailQueryRepository(jdbcClient, ownAddresses);
+        return new JdbcEmailQueryRepository(jdbcClient, ownAddresses, privacy);
     }
 
     /** One service implements SearchEmails, GetEmail, GetThread, FindUnanswered and GetDayDigest. */

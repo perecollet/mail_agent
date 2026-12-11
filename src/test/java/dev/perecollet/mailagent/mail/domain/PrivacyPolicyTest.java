@@ -153,4 +153,15 @@ class PrivacyPolicyTest {
                 .hasMessageContaining("excluded-addresses")
                 .hasMessageNotContaining(entry);
     }
+
+    @Test
+    void exposesTheNormalizedListsForSqlEvaluation() {
+        PrivacyPolicy policy = new PrivacyPolicy(List.of(" @Bank.Example. ", "*.health.example"),
+                List.of(" Lawyer@Firm.Example "));
+
+        assertThat(policy.excludedDomains()).containsExactlyInAnyOrder("bank.example", "health.example");
+        assertThat(policy.excludedAddresses()).containsExactly("lawyer@firm.example");
+        assertThat(policy.isEmpty()).isFalse();
+        assertThat(new PrivacyPolicy(List.of(" "), null).isEmpty()).isTrue();
+    }
 }

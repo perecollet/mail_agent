@@ -1,5 +1,6 @@
 package dev.perecollet.mailagent.mail.adapter.out.persistence;
 
+import dev.perecollet.mailagent.mail.domain.PrivacyPolicy;
 import dev.perecollet.mailagent.mail.domain.UnansweredCriteria;
 import java.time.Duration;
 import java.time.Instant;
@@ -17,6 +18,10 @@ import java.util.Objects;
  *
  * <p>An email without Message-ID is left out: a reply to it cannot be detected, so it would always look
  * unanswered.
+ *
+ * <p>With a {@code to} filter, protected emails (design D6) are left out in SQL: the model chooses that text, so
+ * it could otherwise learn a protected recipient. Without it the query is a fixed predicate and protected emails
+ * stay in, to be redacted by the service.
  */
 record UnansweredSql(String sql, Map<String, Object> params) {
 
@@ -46,12 +51,17 @@ record UnansweredSql(String sql, Map<String, Object> params) {
         params = Map.copyOf(params);
     }
 
-    static UnansweredSql of(UnansweredCriteria criteria, ZoneId zone, Instant now, List<String> ownAddresses) {
+    static UnansweredSql of(UnansweredCriteria criteria, ZoneId zone, Instant now, List<String> ownAddresses,
+            PrivacyPolicy privacy) {
         Objects.requireNonNull(criteria, "criteria");
         Objects.requireNonNull(zone, "zone");
         Objects.requireNonNull(now, "now");
+        Objects.requireNonNull(privacy, "privacy");
         Map<String, Object> params = new LinkedHashMap<>();
         List<String> filters = buildFilters(criteria, zone, now, params);
+        if (criteria.to() != null) {
+            PrivacySql.excludeProtected(privacy, filters, params);
+        }
         params.put("own", ownAddresses.toArray(String[]::new));
         params.put("limit", criteria.limit());
         String sql = EmailSql.deduplicatedPage("", EmailSql.bodyLeft(SNIPPET_SOURCE_CHARS),

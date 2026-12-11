@@ -83,7 +83,7 @@ dev.perecollet.mailagent
 │   │   └── service/   MailQueryService
 │   └── adapter/out/persistence/
 │       └── JdbcEmailQueryRepository, EmailSql (shared columns, signals, D5 dedup), SqlFilters (shared
-│           account/to/date filters), SearchSql, ThreadSql, UnansweredSql, DaySql
+│           account/to/date filters), PrivacySql (D6 exclusion), SearchSql, ThreadSql, UnansweredSql, DaySql
 │
 ├── sync/                              IMAP → Postgres ingestion (no AI)
 │   ├── domain/
@@ -220,13 +220,21 @@ list, never the entry), so a typo never silently protects nothing.
 An `INBOUND` email is protected by its sender only (a protected `Cc` does not protect it); an `OUTBOUND` email
 is protected by any protected `To` or `Cc` recipient. An email without a sender is not protected. A protected
 email is returned in the redacted form of §7.1. `MailQueryService` decides it per email, in every result,
-through one method (`get_email` uses the same check and then does not even read the attachments). Filters run
-in the database before redaction, so a protected email that matches a search reveals only that a matching email
-exists (id, date, account). `get_thread` on a protected email returns that email alone (as §7.1), without the
-surrounding messages, whose subjects or snippets could reveal it; other protected messages in a thread are
-redacted one by one. Residual risk: the content filters (`from`, `to`, `subject`, `text`) are chosen by the
-model, so repeated queries could use a protected email as an oracle and learn whether it matches a given term.
-Excluding protected rows from content filters in SQL is planned: see #67.
+through one method (`get_email` uses the same check and then does not even read the attachments).
+**No search oracle.** Filters chosen by the model could otherwise probe a protected email: repeated queries would
+learn whether it matches a term by watching whether its id comes back. So a protected email only matches filters
+over what its redacted form already shows. `search_emails` returns protected emails only when it is filtered by
+nothing but `account`, `since`/`until` (and `limit`); any other filter (`from`, `to`, `subject`, `text`,
+`direction`, `unread_only`, `has_attachments`) leaves them out. `find_unanswered` leaves them out when `to` is
+given; without it the query is a fixed predicate and they stay in, redacted. The `get_thread` subject fallback
+leaves out protected messages other than the requested one, since an attacker can choose the seed's subject and
+participants. The exclusion is evaluated in SQL (`PrivacySql`) with the same rule as `PrivacyPolicy`, which
+exposes its normalized lists to `JdbcEmailQueryRepository` as query parameters; no protected content leaves
+Postgres to decide it, and changing the lists still needs no reindexing. Redaction in `MailQueryService` stays
+as the single decision for what reaches the model (defense in depth). `get_thread` on a protected email returns
+that email alone (as §7.1), without the surrounding messages, whose subjects or snippets could reveal it; other
+protected messages in a header-linked thread are redacted one by one (linking needs the exact Message-ID, which
+the model cannot guess). `get_day_digest` takes no free-text filter and lists protected emails by id only.
 
 **D7. Importance computed at query time.** `ImportancePolicy` combines signals stored at ingestion
 (`has_list_unsubscribe`, `is_provider_important`, direct recipient) with "known correspondent" (someone the
@@ -556,6 +564,7 @@ summarize: it returns compact material and the model writes the summary.
   syntax (`"exact phrase"`, `-term`, `or`) over subject, sender,
   body and attachment text, accent-insensitive. `has_attachments` true keeps only emails with attachments,
   false only those without; omitted, both. At least one filter is required. All given filters must match.
+  Protected emails are returned only when the filters are `account` and dates alone (D6).
 - `limit` and `max_important` are 1–25, default 10; out-of-range values are rejected, not clamped.
 - `get_thread` asks for 21 rows (the requested email plus the most recent others, oldest first); with 21 it drops
   the oldest row that is not the requested email and sets `truncated: true`, so the model sees the requested
@@ -563,7 +572,8 @@ summarize: it returns compact material and the model writes the summary.
   that email alone (D6). Otherwise each message is redacted on its own, so a thread can mix summaries and
   protected emails.
 - `find_unanswered` reports whole days waiting (floored, never negative), measured from the clock. `to` works as
-  in `search_emails` (`To` only); `min_age_hours` leaves out emails sent less than that many hours ago.
+  in `search_emails` (`To` only) and, as there, leaves protected emails out (D6); `min_age_hours` leaves out
+  emails sent less than that many hours ago.
 - `get_day_digest` covers the local day in the user's zone and counts every email in its totals (received and
   sent, each email once after deduplication), protected ones included. Important emails (D7) are listed up
   to `max_important`, most recent first, keeping the most recent ones (the total counts all of them). Other
@@ -689,7 +699,7 @@ an injection could achieve:
 |---|---|
 | Changing or sending mail | No write operation exists: read-only IMAP, no mail-sending dependency, no writing tool, ArchUnit rule |
 | Leaking sensitive email to the API | Protected senders: content, sender and subject never reach the model |
-| Probing protected email through search filters | Residual: filters run before redaction, so repeated queries can learn whether a protected email matches a term (D6); SQL-side exclusion is tracked in #67 |
+| Probing protected email through search filters | Protected emails only match account and date filters; every other filter, and the thread subject fallback, leaves them out in SQL (D6) |
 | Exfiltration through a crafted URL | Plain-text replies, link previews disabled |
 | Invented references or files | Only ids returned by a tool in the same run become buttons; attachments are sent by the bot |
 | Injection persisting across questions | History stores text turns only (D8) |

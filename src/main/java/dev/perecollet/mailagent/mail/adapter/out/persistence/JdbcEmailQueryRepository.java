@@ -4,6 +4,7 @@ import dev.perecollet.mailagent.mail.application.port.out.AttachmentRow;
 import dev.perecollet.mailagent.mail.application.port.out.EmailQueryRepository;
 import dev.perecollet.mailagent.mail.application.port.out.EmailRow;
 import dev.perecollet.mailagent.mail.domain.Direction;
+import dev.perecollet.mailagent.mail.domain.PrivacyPolicy;
 import dev.perecollet.mailagent.mail.domain.SearchCriteria;
 import dev.perecollet.mailagent.mail.domain.UnansweredCriteria;
 import java.sql.Array;
@@ -23,7 +24,9 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 
 /**
  * Read-only queries over the email index with explicit Postgres SQL (design D3, §6.1). Rows are raw: redaction
- * is done by {@code MailQueryService} (design D6).
+ * is done by {@code MailQueryService} (design D6). {@code privacy} is used only to leave protected emails out of
+ * queries driven by model-chosen filters (see {@link SearchSql}, {@link UnansweredSql}, {@link ThreadSql}), so a
+ * protected email cannot be used as a search oracle.
  *
  * <p>Built in {@code MailConfig}, not component-scanned. {@code ownAddresses} are every address of every
  * configured account: they decide {@link EmailRow#directRecipient()}.
@@ -49,10 +52,12 @@ public class JdbcEmailQueryRepository implements EmailQueryRepository {
 
     private final JdbcClient jdbc;
     private final List<String> ownAddresses;
+    private final PrivacyPolicy privacy;
 
     /** @throws IllegalArgumentException if no non-blank own address is given */
-    public JdbcEmailQueryRepository(JdbcClient jdbc, Collection<String> ownAddresses) {
+    public JdbcEmailQueryRepository(JdbcClient jdbc, Collection<String> ownAddresses, PrivacyPolicy privacy) {
         this.jdbc = Objects.requireNonNull(jdbc, "jdbc");
+        this.privacy = Objects.requireNonNull(privacy, "privacy");
         Objects.requireNonNull(ownAddresses, "ownAddresses");
         this.ownAddresses = ownAddresses.stream()
                 .filter(Objects::nonNull)
@@ -67,7 +72,7 @@ public class JdbcEmailQueryRepository implements EmailQueryRepository {
 
     @Override
     public List<EmailRow> search(SearchCriteria criteria, ZoneId zone) {
-        SearchSql query = SearchSql.of(criteria, zone, ownAddresses);
+        SearchSql query = SearchSql.of(criteria, zone, ownAddresses, privacy);
         return jdbc.sql(query.sql()).params(query.params()).query(JdbcEmailQueryRepository::mapRow).list();
     }
 
@@ -106,7 +111,7 @@ public class JdbcEmailQueryRepository implements EmailQueryRepository {
         }
         List<EmailRow> rows = query(ThreadSql.byHeaders(emailId, max, ownAddresses));
         if (rows.size() == 1 && rows.getFirst().id() == emailId) {
-            rows = query(ThreadSql.bySubject(emailId, max, ownAddresses));
+            rows = query(ThreadSql.bySubject(emailId, max, ownAddresses, privacy));
         }
         return rows;
     }
@@ -117,7 +122,7 @@ public class JdbcEmailQueryRepository implements EmailQueryRepository {
 
     @Override
     public List<EmailRow> findUnanswered(UnansweredCriteria criteria, ZoneId zone, Instant now) {
-        UnansweredSql query = UnansweredSql.of(criteria, zone, now, ownAddresses);
+        UnansweredSql query = UnansweredSql.of(criteria, zone, now, ownAddresses, privacy);
         return jdbc.sql(query.sql()).params(query.params()).query(JdbcEmailQueryRepository::mapRow).list();
     }
 

@@ -7,6 +7,7 @@ import dev.perecollet.mailagent.TestcontainersConfiguration;
 import dev.perecollet.mailagent.mail.application.port.out.AttachmentRow;
 import dev.perecollet.mailagent.mail.application.port.out.EmailRow;
 import dev.perecollet.mailagent.mail.domain.Direction;
+import dev.perecollet.mailagent.mail.domain.PrivacyPolicy;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -28,6 +29,10 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class JdbcEmailQueryRepositoryDetailIT {
 
+    /** Protects one domain and one address (design D6); every fixture address is anonymized. */
+    private static final PrivacyPolicy PRIVACY =
+            new PrivacyPolicy(List.of("bank.example"), List.of("doctor@clinic.example"));
+
     private static final int MAX = 21;
 
     @Autowired
@@ -40,7 +45,7 @@ class JdbcEmailQueryRepositoryDetailIT {
     void setUp() {
         fixture = new EmailFixture(jdbc);
         fixture.reset();
-        repository = new JdbcEmailQueryRepository(jdbc, List.of("me@example.com", "Me.Alias@Example.com"));
+        repository = new JdbcEmailQueryRepository(jdbc, List.of("me@example.com", "Me.Alias@Example.com"), PRIVACY);
     }
 
     private List<Long> thread(long id) {
@@ -343,6 +348,19 @@ class JdbcEmailQueryRepositoryDetailIT {
         conversation("s4", "ext@example.org", "me@example.com").at("2026-01-30T09:59:59Z").insert();
 
         assertThat(thread(first)).containsExactly(first, edge);
+    }
+
+    @Test
+    void theFallbackLeavesOutProtectedCandidatesButKeepsAProtectedAnchor() {
+        long probe = fixture.email("probe").subjectNormalized("Quarterly plan").from("ext@example.org", null)
+                .to("me@example.com").cc("alerts@bank.example").at("2026-03-10T10:00:00Z").insert();
+        long hidden = fixture.email("hidden").subjectNormalized("Quarterly plan").from("alerts@bank.example", null)
+                .to("me@example.com").at("2026-03-11T10:00:00Z").insert();
+        long normal = conversation("normal", "ext@example.org", "me@example.com")
+                .at("2026-03-12T10:00:00Z").insert();
+
+        assertThat(thread(probe)).containsExactly(probe, normal);
+        assertThat(thread(hidden)).contains(hidden);
     }
 
     @Test

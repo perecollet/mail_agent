@@ -34,6 +34,10 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class JdbcEmailQueryRepositoryDayIT {
 
+    /** Protects one domain and one address (design D6); every fixture address is anonymized. */
+    private static final PrivacyPolicy PRIVACY =
+            new PrivacyPolicy(List.of("bank.example"), List.of("doctor@clinic.example"));
+
     private static final ZoneId MADRID = ZoneId.of("Europe/Madrid");
     private static final LocalDate DAY = LocalDate.of(2026, 3, 15);
 
@@ -47,7 +51,7 @@ class JdbcEmailQueryRepositoryDayIT {
     void setUp() {
         fixture = new EmailFixture(jdbc);
         fixture.reset();
-        repository = new JdbcEmailQueryRepository(jdbc, List.of("me@example.com", "Me.Alias@Example.com"));
+        repository = new JdbcEmailQueryRepository(jdbc, List.of("me@example.com", "Me.Alias@Example.com"), PRIVACY);
     }
 
     private List<String> day(LocalDate date) {

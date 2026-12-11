@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import dev.perecollet.mailagent.TestcontainersConfiguration;
 import dev.perecollet.mailagent.mail.application.port.out.EmailRow;
 import dev.perecollet.mailagent.mail.domain.Direction;
+import dev.perecollet.mailagent.mail.domain.PrivacyPolicy;
 import dev.perecollet.mailagent.mail.domain.UnansweredCriteria;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -27,6 +28,10 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class JdbcEmailQueryRepositoryUnansweredIT {
 
+    /** Protects one domain and one address (design D6); every fixture address is anonymized. */
+    private static final PrivacyPolicy PRIVACY =
+            new PrivacyPolicy(List.of("bank.example"), List.of("doctor@clinic.example"));
+
     private static final ZoneId MADRID = ZoneId.of("Europe/Madrid");
     private static final Instant NOW = Instant.parse("2026-03-15T10:00:00Z");
 
@@ -40,7 +45,7 @@ class JdbcEmailQueryRepositoryUnansweredIT {
     void setUp() {
         fixture = new EmailFixture(jdbc);
         fixture.reset();
-        repository = new JdbcEmailQueryRepository(jdbc, List.of("me@example.com", "Me.Alias@Example.com"));
+        repository = new JdbcEmailQueryRepository(jdbc, List.of("me@example.com", "Me.Alias@Example.com"), PRIVACY);
     }
 
     // --- helpers ---------------------------------------------------------------------------------------------
@@ -228,6 +233,18 @@ class JdbcEmailQueryRepositoryUnansweredIT {
         assertThat(subjects(criteria(null, null, null, "bob", null, null)))
                 .containsExactlyInAnyOrder("to bob", "to bobby");
         assertThat(subjects(criteria(null, null, null, "@example.net", null, null))).containsExactly("to bobby");
+    }
+
+    @Test
+    void aToFilterLeavesProtectedEmailsOutButTheFixedQueryKeepsThem() {
+        sent("to doctor", "a@example.com").to("doctor@clinic.example").cc("ext@example.org").insert();
+        sent("to bank", "b@example.com").to("alerts@bank.example").insert();
+        sent("to ext", "c@example.com").to("ext@example.org").insert();
+
+        assertThat(subjects(criteria(null, null, null, "ext@example.org", null, null))).containsExactly("to ext");
+        assertThat(subjects(criteria(null, null, null, "example", null, null))).containsExactly("to ext");
+        assertThat(subjects(criteria(null, null, null, "bank", null, null))).isEmpty();
+        assertThat(subjects()).containsExactlyInAnyOrder("to doctor", "to bank", "to ext");
     }
 
     // --- dedup, order, limit ---------------------------------------------------------------------------------

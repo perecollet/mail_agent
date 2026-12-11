@@ -72,6 +72,24 @@ public final class PrivacyPolicy {
         return isProtected(participants.from());
     }
 
+    /**
+     * The normalized excluded domains, so a query adapter can evaluate {@link #isProtected(Participants)} in the
+     * database (design D6). Never log them.
+     */
+    public Set<String> excludedDomains() {
+        return excludedDomains;
+    }
+
+    /** The normalized excluded addresses; see {@link #excludedDomains()}. Never log them. */
+    public Set<String> excludedAddresses() {
+        return excludedAddresses;
+    }
+
+    /** Whether nothing is protected: no excluded domain and no excluded address. */
+    public boolean isEmpty() {
+        return excludedDomains.isEmpty() && excludedAddresses.isEmpty();
+    }
+
     /** Counts only: the lists themselves are personal data and must not reach the logs. */
     @Override
     public String toString() {
