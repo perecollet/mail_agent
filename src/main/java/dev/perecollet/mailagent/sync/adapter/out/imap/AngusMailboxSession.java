@@ -38,8 +38,10 @@ import org.slf4j.LoggerFactory;
  * connection. Folders are opened lazily with {@code READ_ONLY} ({@code EXAMINE}) and kept open until
  * {@link #close()}. No method changes server state.
  *
- * <p>Every failure reaches the caller as {@link MailServerException}, with the account and folder name but no
- * email content. Messages expunged while they are being read are skipped.
+ * <p>Every failure reaches the caller as {@link MailServerException}, with the operation, account and folder name
+ * but no email content: the library exception is dropped, because its message (and its causes') may repeat server
+ * responses, search terms or message data that would reach the logs through the stack trace. Only its class name and,
+ * if present, a standard IMAP response code are kept. Messages expunged while they are being read are skipped.
  */
 final class AngusMailboxSession implements MailboxSession {
 
@@ -319,16 +321,22 @@ final class AngusMailboxSession implements MailboxSession {
         T call() throws MessagingException;
     }
 
-    /** Runs one IMAP operation, turning library failures into {@link MailServerException} without content. */
+    /**
+     * Runs one IMAP operation, turning every failure into a {@link MailServerException} without content and without
+     * the library exception as cause (see the class comment).
+     */
     private <T> T call(String operation, FolderRef folder, ImapCall<T> call) {
         try {
             return call.call();
-        } catch (MailServerException e) {
-            throw e;
         } catch (MessagingException | RuntimeException e) {
             String where = folder == null ? "" : ", folder " + folder.name();
+            // A MailServerException from MimeParser carries a message written by this adapter (no content) but
+            // may still hold the library exception as cause: rebuild it the same way, so the cause is dropped too.
+            String detail = e instanceof MailServerException wrapped
+                    ? wrapped.getMessage() + " (" + ImapFailure.describe(wrapped.getCause()) + ")"
+                    : ImapFailure.describe(e);
             throw new MailServerException(
-                    "IMAP %s failed for account %s%s".formatted(operation, accountId, where), e);
+                    "IMAP %s failed for account %s%s: %s".formatted(operation, accountId, where, detail));
         }
     }
 }

@@ -53,8 +53,9 @@ public class AngusMailServerReader implements MailServerReader {
                 throw new MailServerException("Authentication failed for the IMAP account %s (%s): %s"
                         .formatted(account.id(), account.host(), AuthenticationFailedException.class.getSimpleName()));
             }
-            throw new MailServerException(
-                    "Cannot connect to the IMAP server of account %s (%s)".formatted(account.id(), account.host()), e);
+            // No cause either: a greeting, BYE or NO reply may echo the login or other server text (ImapFailure).
+            throw new MailServerException("Cannot connect to the IMAP server of account %s (%s): %s"
+                    .formatted(account.id(), account.host(), ImapFailure.describe(e)));
         }
     }
 

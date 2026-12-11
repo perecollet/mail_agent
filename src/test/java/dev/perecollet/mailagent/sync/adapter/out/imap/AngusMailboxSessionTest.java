@@ -25,9 +25,12 @@ import jakarta.mail.Message;
 import jakarta.mail.MessageRemovedException;
 import jakarta.mail.MessagingException;
 import jakarta.mail.UIDFolder;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.eclipse.angus.mail.iap.CommandFailedException;
 import org.eclipse.angus.mail.imap.IMAPFolder;
 import org.eclipse.angus.mail.imap.IMAPMessage;
 import org.eclipse.angus.mail.imap.IMAPStore;
@@ -43,6 +46,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 class AngusMailboxSessionTest {
 
     private static final FolderRef INBOX = new FolderRef("INBOX", FolderRole.INBOX);
+
+    /** Stands for mailbox content the server may echo in an error. */
+    private static final String MARKER = "secret-marker-from-the-mailbox";
 
     @Mock
     private IMAPStore store;
@@ -306,6 +312,63 @@ class AngusMailboxSessionTest {
         lenient().doThrow(new MessagingException("NO invented failure")).when(inbox).open(anyInt());
 
         assertThatThrownBy(() -> session.allUids(INBOX)).isInstanceOf(MailServerException.class);
+    }
+
+    @Test
+    void aServerErrorKeepsNoLibraryMessageInTheLoggedStackTrace() throws MessagingException {
+        CommandFailedException response = new CommandFailedException("NO [AUTHORIZATIONFAILED] " + MARKER);
+        MessagingException failure = new MessagingException("SEARCH failed: " + MARKER, response);
+        lenient().doThrow(failure).when(inbox).open(anyInt());
+
+        MailServerException thrown = catchMailServerException(() -> session.allUids(INBOX));
+
+        assertThat(stackTrace(thrown))
+                .doesNotContain(MARKER)
+                .contains("list all UIDs", "account test", "folder INBOX")
+                .contains("MessagingException", "CommandFailedException", "[AUTHORIZATIONFAILED]");
+        assertThat(thrown.getCause()).isNull();
+    }
+
+    @Test
+    void aFailureReadingAMessageKeepsNoLibraryMessageInTheLoggedStackTrace() throws MessagingException {
+        IMAPMessage message = message(1);
+        lenient().when(inbox.getMessagesByUID(any(long[].class))).thenReturn(new Message[] {message});
+        lenient().when(parser.parse(1, message))
+                .thenThrow(new MailServerException("Failed to read message uid 1 from the server",
+                        new MessagingException(MARKER)));
+
+        MailServerException thrown = catchMailServerException(() -> session.fetch(INBOX, List.of(1L)));
+
+        assertThat(stackTrace(thrown))
+                .doesNotContain(MARKER)
+                .contains("fetch", "account test", "folder INBOX", "uid 1", "MessagingException");
+        assertThat(thrown.getCause()).isNull();
+    }
+
+    @Test
+    void aRuntimeFailureKeepsNoLibraryMessageInTheLoggedStackTrace() throws MessagingException {
+        lenient().when(root.list(anyString())).thenThrow(new IllegalStateException(MARKER));
+
+        MailServerException thrown = catchMailServerException(() -> session.folderNames());
+
+        assertThat(stackTrace(thrown))
+                .doesNotContain(MARKER)
+                .contains("list folders", "account test", "IllegalStateException");
+    }
+
+    private static MailServerException catchMailServerException(Runnable call) {
+        try {
+            call.run();
+        } catch (MailServerException e) {
+            return e;
+        }
+        throw new AssertionError("expected a MailServerException");
+    }
+
+    private static String stackTrace(Throwable thrown) {
+        StringWriter out = new StringWriter();
+        thrown.printStackTrace(new PrintWriter(out));
+        return out.toString();
     }
 
     /** Whichever way the adapter enumerates the folder, it gets these messages. */
