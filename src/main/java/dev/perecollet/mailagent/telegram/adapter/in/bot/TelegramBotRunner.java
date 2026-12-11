@@ -1,6 +1,10 @@
 package dev.perecollet.mailagent.telegram.adapter.in.bot;
 
 import dev.perecollet.mailagent.agent.application.port.in.AskAgent;
+import dev.perecollet.mailagent.agent.application.port.in.GetSpending;
+import dev.perecollet.mailagent.agent.application.port.in.ResetConversation;
+import dev.perecollet.mailagent.sync.application.port.in.GetSyncStatus;
+import java.time.ZoneId;
 import java.util.Objects;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,9 +32,15 @@ public final class TelegramBotRunner implements SmartLifecycle {
         this.bot = Objects.requireNonNull(bot, "bot");
     }
 
-    /** A runner for a bot that answers the allowed chats of {@code settings} through {@code agent}. */
-    public static TelegramBotRunner create(TelegramBotSettings settings, AskAgent agent) {
-        var bot = new MailAgentBot(agent, new OkHttpTelegramClient(settings.botToken()), new ReplyRenderer(),
+    /**
+     * A runner for a bot that answers the allowed chats of {@code settings}: questions through {@code agent},
+     * commands through the other use cases, with dates shown in {@code zone}.
+     */
+    public static TelegramBotRunner create(TelegramBotSettings settings, AskAgent agent,
+            ResetConversation resetConversation, GetSpending getSpending, GetSyncStatus getSyncStatus, ZoneId zone) {
+        var renderer = new ReplyRenderer();
+        var commands = new CommandHandler(resetConversation, getSpending, getSyncStatus, renderer, zone);
+        var bot = new MailAgentBot(agent, commands, new OkHttpTelegramClient(settings.botToken()), renderer,
                 settings.allowedChatIds());
         return new TelegramBotRunner(settings.botToken(), bot);
     }

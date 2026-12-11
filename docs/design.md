@@ -59,13 +59,14 @@ dev.perecollet.mailagent
 │   ├── ClockConfig                    Clock in mailagent.timezone (injectable in tests)
 │   ├── SchedulingConfig               @EnableScheduling (single-thread pool, design D9)
 │   ├── SyncConfig                     MailAccounts, SyncSettings, ImapSettings, MessageNormalizer and the
-│   │                                  SyncMailbox use case, built from mailagent.*
+│   │                                  SyncMailbox, ReconcileMailbox, CleanupSyncRuns and GetSyncStatus use
+│   │                                  cases, built from mailagent.*
 │   └── MailConfig                     PrivacyPolicy (from mailagent.privacy), ImportancePolicy,
 │                                      JdbcEmailQueryRepository (own addresses = every account's addresses)
 │                                      and MailQueryService
 │   ├── AgentToolConfig                ToolRegistry over MailQueryService, account ids from mailagent.accounts
-│   ├── AgentConfig, AgentProperties   mailagent.agent.*: AnthropicLlmClient, CostCalculator and the AskAgent use
-│   │                                  case (AgentService)
+│   ├── AgentConfig, AgentProperties   mailagent.agent.*: AnthropicLlmClient, CostCalculator and the AskAgent
+│   │                                  (AgentService), ResetConversation and GetSpending use cases
 │   └── TelegramConfig,                mailagent.telegram.*: the bot, only when mailagent.telegram.enabled (tests
 │       TelegramProperties             turn it off); built through TelegramBotRunner.create, so config never
 │                                      touches TelegramBots types
@@ -89,6 +90,7 @@ dev.perecollet.mailagent
 │   ├── domain/
 │   │   ├── FolderRole, Direction, SyncKind, ExtractionStatus                 (enums)
 │   │   ├── FolderRef, MailboxStatus, MailAccount, MailAccounts, SyncRunResult (values)
+│   │   ├── FolderSyncStatus           last sync of a folder + latest failure of each run kind (/estado)
 │   │   ├── FolderCursor               UIDVALIDITY + last UID of one folder (immutable)
 │   │   ├── OwnAddresses               every address that is "the user", across accounts
 │   │   ├── FetchedMessage, FetchedAttachment   message as read from the server, free of Jakarta Mail types
@@ -99,9 +101,10 @@ dev.perecollet.mailagent
 │   │   ├── SubjectNormalizer          strips Re:/Fwd:/RV:… prefixes; detects forwards
 │   │   └── MessageIds                 normalizes Message-ID / In-Reply-To / References
 │   ├── application/
-│   │   ├── port/in/   SyncMailbox, ReconcileMailbox, CleanupSyncRuns
+│   │   ├── port/in/   SyncMailbox, ReconcileMailbox, CleanupSyncRuns, GetSyncStatus
 │   │   ├── port/out/  MailServerReader, MailboxSession, MailServerException, EmailStore, SyncStateRepository
-│   │   └── service/   MailboxSyncService, MailboxReconcileService, SyncRunCleanupService, SyncSettings
+│   │   └── service/   MailboxSyncService, MailboxReconcileService, SyncRunCleanupService, SyncStatusService,
+│   │                  SyncSettings
 │   └── adapter/
 │       ├── in/scheduler/   SyncScheduler                      (@Scheduled)
 │       └── out/
@@ -112,14 +115,16 @@ dev.perecollet.mailagent
 │   ├── domain/
 │   │   ├── AgentRun, RunStatus, TokenUsage, CostCalculator, ModelPricing (USD per million tokens)
 │   │   ├── Conversation, Turn
+│   │   ├── Spending                   today's and this month's API spend and the daily budget (/coste)
 │   │   ├── AgentReply                 answer + references, or BUDGET_EXCEEDED / FAILED without text
 │   │   └── ReplyReferences            extracts and validates [[mail:ID]] / [[att:ID]]
 │   ├── application/
-│   │   ├── port/in/   AskAgent
+│   │   ├── port/in/   AskAgent, ResetConversation, GetSpending
 │   │   ├── port/out/  LlmClient (+ LlmRequest, LlmMessage, ContentBlock, ToolDefinition, LlmResponse, LlmException),
 │   │   │              ConversationRepository, RunRepository (+ ToolCallAudit: one agent_tool_call row)
 │   │   ├── service/   AgentService    (loop, iteration cap, daily budget), AgentSettings, SystemPrompt,
-│   │   │              ReturnedIds (email/attachment ids the tools returned in a run)
+│   │   │              ReturnedIds (email/attachment ids the tools returned in a run),
+│   │   │              ConversationResetService, SpendingService
 │   │   └── tools/     ToolRegistry, MailTool (interface), MailTools (the full set, in order) and one class
 │   │                  per tool; SchemaValidator, ToolArguments, ToolDefinition, ToolResult, ToolException,
 │   │                  EmailJson (§7.1)
@@ -132,10 +137,10 @@ dev.perecollet.mailagent
 └── telegram/                          user interface
     ├── application/port/out/  AttachmentDownloader   (implemented by sync.adapter.out.imap: the only out port used across contexts)
     └── adapter/in/bot/
-        ├── MailAgentBot               long polling consumer, chat ID allowlist, calls AskAgent
+        ├── MailAgentBot               long polling consumer, chat ID allowlist, calls AskAgent or CommandHandler
         ├── TelegramBotRunner          SmartLifecycle: registers the bot on start, stops polling on shutdown
         ├── TelegramBotSettings        token (hidden in toString) and allowlist
-        ├── CommandHandler             /reset, /coste, /estado, /help                     (#36)
+        ├── CommandHandler             /reset, /coste, /estado, /help (ResetConversation, GetSpending, GetSyncStatus)
         ├── CallbackHandler            "view email" and "download attachment" buttons     (#37)
         └── ReplyRenderer              plain text, no link previews, buttons
 ```
@@ -652,7 +657,7 @@ question → check daily budget
   logged (chat id only, never the text). Group messages, forwards and messages whose sender is not the chat
   owner are ignored as well; only private text
   messages reach the agent, through `AskAgent`. Other messages from an allowed chat get a short notice. Commands
-  (text starting with `/`) never reach the agent; until `CommandHandler` (#36) they get a "not available" notice.
+  (text starting with `/`) never reach the agent: `CommandHandler` answers them.
 - **One question at a time:** `MailAgentBot` extends TelegramBots' `DefaultLongPollingUpdateConsumer`, which
   processes updates on one thread, so two runs never overlap (the agent does not serialize runs itself). An
   unexpected error is logged by type only and the thread keeps polling.
@@ -677,8 +682,17 @@ question → check daily budget
   is no longer on the server it answers "no longer available". The model is never involved.
 - **Output:** plain text (no `parse_mode`) with link previews disabled (`link_preview_options.is_disabled`) on
   every message, which closes the exfiltration channel of link previews.
-- **Commands:** `/reset` (new conversation), `/coste` (today's and this month's spend), `/estado` (last sync per
-  folder and errors), `/help`.
+- **Commands** (`CommandHandler`, Spanish names, plain text; the `@botname` suffix and arguments are ignored):
+  - `/reset`: closes the chat's open conversation (`ResetConversation`); the next question opens a new one.
+  - `/coste`: today's and this month's spend from `agent_run` (`GetSpending`), with days and months starting at
+    local midnight in `mailagent.timezone`, today's spend against the daily budget and a note once it is spent.
+  - `/estado`: per stored folder of a configured account, `last_synced_at` and, for each run kind (incremental,
+    flags, reconcile) whose latest run in `sync_run` failed, that run's time and exception type, so a later
+    success of another kind does not hide a failure (`GetSyncStatus`). The error detail (it may name the IMAP host
+    or user) stays in `sync_run` and the logs. Long replies are split like answers.
+  - `/help` (and `/start`, which Telegram sends on the first contact): what the bot does and the commands. An
+    unknown command gets the same help.
+  - A failing use case gets a short notice; only the error type is logged, never the message text.
 
 ## 10. Security model
 

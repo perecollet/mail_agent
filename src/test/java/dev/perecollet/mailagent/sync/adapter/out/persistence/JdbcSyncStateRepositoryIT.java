@@ -11,6 +11,8 @@ import dev.perecollet.mailagent.sync.domain.EmailRecord;
 import dev.perecollet.mailagent.sync.domain.FolderCursor;
 import dev.perecollet.mailagent.sync.domain.FolderRef;
 import dev.perecollet.mailagent.sync.domain.FolderRole;
+import dev.perecollet.mailagent.sync.domain.FolderSyncStatus;
+import dev.perecollet.mailagent.sync.domain.FolderSyncStatus.FailedRun;
 import dev.perecollet.mailagent.sync.domain.SyncKind;
 import dev.perecollet.mailagent.sync.domain.SyncRunResult;
 import java.time.Instant;
@@ -216,6 +218,36 @@ class JdbcSyncStateRepositoryIT {
                 folderId, kind, FINISHED_AT.plusSeconds(60), FINISHED_AT.plusSeconds(90), 0, 1));
 
         assertThat(lastSyncedAt(folderId).toInstant()).isEqualTo(FINISHED_AT);
+    }
+
+    @Test
+    void folderStatusesShowsEachFolderWithItsLastSyncAndTheLatestFailureOfEachKind() {
+        long inbox = repository.loadOrCreate(ACCOUNT, INBOX).folderId();
+        long sent = repository.loadOrCreate(ACCOUNT, SENT).folderId();
+        repository.loadOrCreate("other", INBOX);
+        Instant later = FINISHED_AT.plusSeconds(60);
+        Instant latest = FINISHED_AT.plusSeconds(120);
+        // INBOX: incremental fine, flags failed twice (only the latest is shown), reconcile failed then recovered
+        repository.recordRun(SyncRunResult.success(inbox, SyncKind.INCREMENTAL, STARTED_AT, FINISHED_AT, 1, 0));
+        repository.recordRun(SyncRunResult.failure(inbox, SyncKind.FLAGS, STARTED_AT, FINISHED_AT, 0, "Old"));
+        repository.recordRun(SyncRunResult.failure(inbox, SyncKind.FLAGS, later, later, 0, "Timeout"));
+        repository.recordRun(SyncRunResult.failure(inbox, SyncKind.RECONCILE, STARTED_AT, FINISHED_AT, 0, "Gone"));
+        repository.recordRun(SyncRunResult.success(inbox, SyncKind.RECONCILE, later, later, 0, 0));
+        // Sent: a later successful flags run does not hide the failed incremental one
+        repository.recordRun(SyncRunResult.failure(sent, SyncKind.INCREMENTAL, later, later, 0, "Connection reset"));
+        repository.recordRun(SyncRunResult.success(sent, SyncKind.FLAGS, latest, latest, 0, 0));
+
+        assertThat(repository.folderStatuses()).containsExactly(
+                new FolderSyncStatus("other", "INBOX", null, List.of()),
+                new FolderSyncStatus(ACCOUNT, "INBOX", FINISHED_AT,
+                        List.of(new FailedRun(SyncKind.FLAGS, later, "Timeout"))),
+                new FolderSyncStatus(ACCOUNT, "Sent", null,
+                        List.of(new FailedRun(SyncKind.INCREMENTAL, later, "Connection reset"))));
+    }
+
+    @Test
+    void folderStatusesIsEmptyBeforeTheFirstSync() {
+        assertThat(repository.folderStatuses()).isEmpty();
     }
 
     @ParameterizedTest

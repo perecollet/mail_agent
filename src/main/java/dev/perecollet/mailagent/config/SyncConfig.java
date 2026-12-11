@@ -2,6 +2,7 @@ package dev.perecollet.mailagent.config;
 
 import dev.perecollet.mailagent.sync.adapter.out.imap.ImapSettings;
 import dev.perecollet.mailagent.sync.application.port.in.CleanupSyncRuns;
+import dev.perecollet.mailagent.sync.application.port.in.GetSyncStatus;
 import dev.perecollet.mailagent.sync.application.port.in.ReconcileMailbox;
 import dev.perecollet.mailagent.sync.application.port.in.SyncMailbox;
 import dev.perecollet.mailagent.sync.application.port.out.EmailStore;
@@ -11,17 +12,19 @@ import dev.perecollet.mailagent.sync.application.service.MailboxReconcileService
 import dev.perecollet.mailagent.sync.application.service.MailboxSyncService;
 import dev.perecollet.mailagent.sync.application.service.SyncRunCleanupService;
 import dev.perecollet.mailagent.sync.application.service.SyncSettings;
+import dev.perecollet.mailagent.sync.application.service.SyncStatusService;
 import dev.perecollet.mailagent.sync.domain.HtmlTextConverter;
 import dev.perecollet.mailagent.sync.domain.MailAccount;
 import dev.perecollet.mailagent.sync.domain.MailAccounts;
 import dev.perecollet.mailagent.sync.domain.MessageNormalizer;
 import java.time.Clock;
+import java.util.stream.Collectors;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
  * Wires the sync context from {@code mailagent.*}: the configured accounts, the settings of the use cases and the
- * IMAP adapter, the message normalizer and the sync, reconciliation and run-cleanup use cases. Domain and
+ * IMAP adapter, the message normalizer and the sync, reconciliation, run-cleanup and sync-status use cases. Domain and
  * application classes stay free of Spring; they are built here.
  */
 @Configuration(proxyBeanMethods = false)
@@ -74,6 +77,13 @@ public class SyncConfig {
     @Bean
     CleanupSyncRuns cleanupSyncRuns(SyncStateRepository syncStateRepository, SyncSettings syncSettings, Clock clock) {
         return new SyncRunCleanupService(syncStateRepository, syncSettings, clock);
+    }
+
+    @Bean
+    GetSyncStatus getSyncStatus(SyncStateRepository syncStateRepository, MailAgentProperties properties) {
+        return new SyncStatusService(syncStateRepository, properties.accounts().stream()
+                .map(MailAgentProperties.Account::id)
+                .collect(Collectors.toSet()));
     }
 
     private static MailAccount toAccount(MailAgentProperties.Account account) {

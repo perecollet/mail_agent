@@ -18,7 +18,8 @@ import org.telegram.telegrambots.meta.generics.TelegramClient;
  *
  * <p>Only private text messages from a chat in the allowlist reach the agent. Updates from any other chat are
  * ignored silently (nothing is sent back) and logged with the chat id only; group messages and forwards are ignored
- * too. Commands are not sent to the agent (#36 handles them), nor are button presses (#37).
+ * too. Commands are not sent to the agent: {@link CommandHandler} answers them. Button presses are not handled yet
+ * (#37).
  *
  * <p>Updates are processed one at a time on the consumer's single thread, so a chat never has two questions running
  * at once (the agent does not serialize runs itself). Message text is never logged.
@@ -28,15 +29,17 @@ public class MailAgentBot extends DefaultLongPollingUpdateConsumer {
     private static final Logger log = LoggerFactory.getLogger(MailAgentBot.class);
 
     static final String TEXT_ONLY = "Solo entiendo mensajes de texto.";
-    static final String UNKNOWN_COMMAND = "Ese comando todavía no está disponible.";
 
     private final AskAgent agent;
+    private final CommandHandler commands;
     private final TelegramClient telegram;
     private final ReplyRenderer renderer;
     private final Set<Long> allowedChatIds;
 
-    public MailAgentBot(AskAgent agent, TelegramClient telegram, ReplyRenderer renderer, Set<Long> allowedChatIds) {
+    public MailAgentBot(AskAgent agent, CommandHandler commands, TelegramClient telegram, ReplyRenderer renderer,
+            Set<Long> allowedChatIds) {
         this.agent = Objects.requireNonNull(agent, "agent");
+        this.commands = Objects.requireNonNull(commands, "commands");
         this.telegram = Objects.requireNonNull(telegram, "telegram");
         this.renderer = Objects.requireNonNull(renderer, "renderer");
         this.allowedChatIds = Set.copyOf(allowedChatIds);
@@ -78,7 +81,7 @@ public class MailAgentBot extends DefaultLongPollingUpdateConsumer {
         }
         String text = message.getText().strip();
         if (text.startsWith("/")) {
-            send(renderer.plain(chatId, UNKNOWN_COMMAND));
+            commands.handle(chatId, text).forEach(this::send);
             return;
         }
         AgentReply reply;

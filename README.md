@@ -58,7 +58,9 @@ Three components in a single Spring Boot service:
    Java SDK, with an iteration cap, a daily budget, and token and cost
    tracking per request.
 3. **Telegram bot** — the user interface, with a chat ID allowlist, persisted
-   conversation history, and buttons to view emails and download attachments.
+   conversation history, buttons to view emails and download attachments, and
+   commands: `/reset` (new conversation), `/coste` (API spend today and this
+   month), `/estado` (last sync per folder and errors) and `/help`.
 
 ### Agent tools
 

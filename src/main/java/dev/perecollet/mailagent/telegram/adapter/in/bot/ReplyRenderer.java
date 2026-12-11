@@ -68,6 +68,15 @@ public class ReplyRenderer {
         return message(chatId, text, null);
     }
 
+    /** A plain-text notice of the bot itself, without buttons, split into several messages if it is too long. */
+    public List<SendMessage> text(long chatId, String text) {
+        Objects.requireNonNull(text, "text");
+        if (text.isBlank()) {
+            throw new IllegalArgumentException("text must not be blank");
+        }
+        return split(text).stream().map(chunk -> message(chatId, chunk, null)).toList();
+    }
+
     private static SendMessage message(long chatId, String text, InlineKeyboardMarkup buttons) {
         // No parseMode: Telegram shows the text as is.
         return SendMessage.builder()
