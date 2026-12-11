@@ -144,6 +144,25 @@ class ReplyRendererTest {
         assertThatThrownBy(() -> renderer.plain(CHAT, " ")).isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test
+    void textSplitsALongNoticeIntoPlainMessagesWithoutButtons() {
+        String text = ("line\n").repeat(2000);
+
+        List<SendMessage> messages = renderer.text(CHAT, text);
+
+        assertThat(messages).hasSizeGreaterThan(1).allSatisfy(message -> {
+            assertThat(message.getText()).hasSizeLessThanOrEqualTo(ReplyRenderer.MAX_MESSAGE_LENGTH);
+            assertThat(message.getParseMode()).isNull();
+            assertThat(message.getReplyMarkup()).isNull();
+            assertPreviewDisabled(message);
+        });
+    }
+
+    @Test
+    void rejectsABlankText() {
+        assertThatThrownBy(() -> renderer.text(CHAT, " ")).isInstanceOf(IllegalArgumentException.class);
+    }
+
     static void assertPreviewDisabled(SendMessage message) {
         assertThat(message.getLinkPreviewOptions()).isNotNull();
         assertThat(message.getLinkPreviewOptions().getIsDisabled()).isTrue();

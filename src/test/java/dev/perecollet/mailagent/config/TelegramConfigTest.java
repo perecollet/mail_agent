@@ -4,7 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
 import dev.perecollet.mailagent.agent.application.port.in.AskAgent;
+import dev.perecollet.mailagent.agent.application.port.in.GetSpending;
+import dev.perecollet.mailagent.agent.application.port.in.ResetConversation;
+import dev.perecollet.mailagent.sync.application.port.in.GetSyncStatus;
 import dev.perecollet.mailagent.telegram.adapter.in.bot.TelegramBotRunner;
+import java.time.Clock;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -71,6 +75,26 @@ class TelegramConfigTest {
         @Bean
         AskAgent askAgent() {
             return mock(AskAgent.class);
+        }
+
+        @Bean
+        ResetConversation resetConversation() {
+            return mock(ResetConversation.class);
+        }
+
+        @Bean
+        GetSpending getSpending() {
+            return mock(GetSpending.class);
+        }
+
+        @Bean
+        GetSyncStatus getSyncStatus() {
+            return mock(GetSyncStatus.class);
+        }
+
+        @Bean
+        Clock clock() {
+            return Clock.systemUTC();
         }
     }
 

@@ -39,7 +39,9 @@ class MailAgentBotTest {
 
     private final AskAgent agent = mock(AskAgent.class);
     private final TelegramClient telegram = mock(TelegramClient.class);
-    private final MailAgentBot bot = new MailAgentBot(agent, telegram, new ReplyRenderer(), Set.of(ALLOWED));
+    private final CommandHandler commands = mock(CommandHandler.class);
+    private final MailAgentBot bot =
+            new MailAgentBot(agent, commands, telegram, new ReplyRenderer(), Set.of(ALLOWED));
 
     @Test
     void answersAnAllowedChatThroughTheAgent() throws TelegramApiException {
@@ -94,11 +96,21 @@ class MailAgentBotTest {
     }
 
     @Test
-    void doesNotSendCommandsToTheAgent() throws TelegramApiException {
-        bot.consume(update(privateText(ALLOWED, "/reset")));
+    void sendsCommandsToTheCommandHandlerNotToTheAgent() throws TelegramApiException {
+        SendMessage reply = new ReplyRenderer().plain(ALLOWED, "done");
+        when(commands.handle(ALLOWED, "/reset")).thenReturn(List.of(reply));
+
+        bot.consume(update(privateText(ALLOWED, " /reset ")));
 
         verify(agent, never()).ask(anyLong(), anyString());
-        assertThat(sentMessages(1).getFirst().getText()).isEqualTo(MailAgentBot.UNKNOWN_COMMAND);
+        assertThat(sentMessages(1)).containsExactly(reply);
+    }
+
+    @Test
+    void ignoresCommandsFromAChatOutsideTheAllowlist() {
+        bot.consume(update(privateText(STRANGER, "/coste")));
+
+        verifyNoInteractions(commands, telegram);
     }
 
     @Test
@@ -153,7 +165,7 @@ class MailAgentBotTest {
         ReplyRenderer renderer = new ReplyRenderer();
         Set<Long> none = Set.of();
 
-        assertThatThrownBy(() -> new MailAgentBot(agent, telegram, renderer, none))
+        assertThatThrownBy(() -> new MailAgentBot(agent, commands, telegram, renderer, none))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 

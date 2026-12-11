@@ -2,6 +2,7 @@ package dev.perecollet.mailagent.sync.application.port.out;
 
 import dev.perecollet.mailagent.sync.domain.FolderCursor;
 import dev.perecollet.mailagent.sync.domain.FolderRef;
+import dev.perecollet.mailagent.sync.domain.FolderSyncStatus;
 import dev.perecollet.mailagent.sync.domain.SyncRunResult;
 import java.time.Instant;
 import java.util.List;
@@ -49,6 +50,12 @@ public interface SyncStateRepository {
      * @throws IllegalStateException if the folder does not exist
      */
     void recordRun(SyncRunResult result);
+
+    /**
+     * The status of every stored folder, configured or not: its {@code last_synced_at} and, for each kind of run
+     * whose latest run failed, that run. Ordered by account id and folder name.
+     */
+    List<FolderSyncStatus> folderStatuses();
 
     /**
      * Deletes the runs that started before {@code before}.

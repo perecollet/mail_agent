@@ -4,12 +4,16 @@ import dev.perecollet.mailagent.sync.application.port.out.SyncStateRepository;
 import dev.perecollet.mailagent.sync.domain.FolderCursor;
 import dev.perecollet.mailagent.sync.domain.FolderRef;
 import dev.perecollet.mailagent.sync.domain.FolderRole;
+import dev.perecollet.mailagent.sync.domain.FolderSyncStatus;
 import dev.perecollet.mailagent.sync.domain.SyncKind;
 import dev.perecollet.mailagent.sync.domain.SyncRunResult;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -83,6 +87,25 @@ public class JdbcSyncStateRepository implements SyncStateRepository {
 
     private static final String MARK_RECONCILED = """
             UPDATE mail_folder SET last_reconciled_at = :finishedAt WHERE id = :folderId
+            """;
+
+    /**
+     * Each folder with the latest run of each kind, kept only when it failed: a later success of another kind does
+     * not hide a failure. A folder without such failures yields one row with null run columns.
+     * {@code ix_sync_run_folder_started} serves the lateral subquery.
+     */
+    private static final String FOLDER_STATUSES = """
+            SELECT f.id, f.account_id, f.name, f.last_synced_at, r.kind, r.finished_at, r.error_message
+              FROM mail_folder f
+              LEFT JOIN LATERAL (
+                    SELECT latest.kind, latest.finished_at, latest.error_message
+                      FROM (SELECT DISTINCT ON (kind) kind, status, finished_at, error_message
+                              FROM sync_run
+                             WHERE folder_id = f.id
+                               AND status <> 'RUNNING'
+                             ORDER BY kind, started_at DESC, id DESC) latest
+                     WHERE latest.status = 'FAILED') r ON true
+             ORDER BY f.account_id, f.name, f.id, r.kind
             """;
 
     private static final String DELETE_RUNS_BEFORE = """
@@ -201,11 +224,38 @@ public class JdbcSyncStateRepository implements SyncStateRepository {
     }
 
     @Override
+    public List<FolderSyncStatus> folderStatuses() {
+        Map<Long, FolderRow> folders = new LinkedHashMap<>();
+        jdbcClient.sql(FOLDER_STATUSES).query(rs -> {
+            String accountId = rs.getString("account_id");
+            String name = rs.getString("name");
+            Instant lastSyncedAt = toInstant(rs.getObject("last_synced_at", OffsetDateTime.class));
+            FolderRow folder = folders.computeIfAbsent(rs.getLong("id"),
+                    id -> new FolderRow(accountId, name, lastSyncedAt, new ArrayList<>()));
+            String kind = rs.getString("kind");
+            if (kind != null) {
+                folder.failures().add(new FolderSyncStatus.FailedRun(SyncKind.valueOf(kind),
+                        toInstant(rs.getObject("finished_at", OffsetDateTime.class)), rs.getString("error_message")));
+            }
+        });
+        return folders.values().stream()
+                .map(f -> new FolderSyncStatus(f.accountId(), f.name(), f.lastSyncedAt(), f.failures()))
+                .toList();
+    }
+
+    @Override
     @Transactional
     public int deleteRunsBefore(Instant before) {
         Objects.requireNonNull(before, "before");
         return jdbcClient.sql(DELETE_RUNS_BEFORE).param("before", toTimestamp(before)).update();
     }
+
+    private static Instant toInstant(OffsetDateTime timestamp) {
+        return timestamp == null ? null : timestamp.toInstant();
+    }
+
+    private record FolderRow(
+            String accountId, String name, Instant lastSyncedAt, List<FolderSyncStatus.FailedRun> failures) {}
 
     /** PgJDBC binds {@link OffsetDateTime} to {@code timestamptz}; it has no mapping for {@link Instant}. */
     private static OffsetDateTime toTimestamp(Instant instant) {

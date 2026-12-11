@@ -3,11 +3,15 @@ package dev.perecollet.mailagent.config;
 import dev.perecollet.mailagent.agent.adapter.out.anthropic.AnthropicLlmClient;
 import dev.perecollet.mailagent.agent.adapter.out.anthropic.AnthropicSettings;
 import dev.perecollet.mailagent.agent.application.port.in.AskAgent;
+import dev.perecollet.mailagent.agent.application.port.in.GetSpending;
+import dev.perecollet.mailagent.agent.application.port.in.ResetConversation;
 import dev.perecollet.mailagent.agent.application.port.out.ConversationRepository;
 import dev.perecollet.mailagent.agent.application.port.out.LlmClient;
 import dev.perecollet.mailagent.agent.application.port.out.RunRepository;
 import dev.perecollet.mailagent.agent.application.service.AgentService;
 import dev.perecollet.mailagent.agent.application.service.AgentSettings;
+import dev.perecollet.mailagent.agent.application.service.ConversationResetService;
+import dev.perecollet.mailagent.agent.application.service.SpendingService;
 import dev.perecollet.mailagent.agent.application.tools.ToolRegistry;
 import dev.perecollet.mailagent.agent.domain.CostCalculator;
 import dev.perecollet.mailagent.agent.domain.ModelPricing;
@@ -18,7 +22,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * Wires the agent loop (design §8): the Claude API client, prices, settings and the {@link AskAgent} use case.
+ * Wires the agent loop (design §8): the Claude API client, prices, settings and the {@link AskAgent} use case, plus
+ * the {@link ResetConversation} and {@link GetSpending} use cases behind the bot's commands.
  * The {@link Clock} is in {@code mailagent.timezone}, so the daily budget restarts at local midnight.
  */
 @Configuration(proxyBeanMethods = false)
@@ -48,5 +53,15 @@ public class AgentConfig {
                 properties.historyTurns(), properties.dailyBudgetUsd(),
                 mailAgent.accounts().stream().map(MailAgentProperties.Account::id).toList());
         return new AgentService(llm, tools, costs, conversations, runs, settings, clock);
+    }
+
+    @Bean
+    ResetConversation resetConversation(ConversationRepository conversations, Clock clock) {
+        return new ConversationResetService(conversations, clock);
+    }
+
+    @Bean
+    GetSpending getSpending(RunRepository runs, AgentProperties properties, Clock clock) {
+        return new SpendingService(runs, properties.dailyBudgetUsd(), clock);
     }
 }
