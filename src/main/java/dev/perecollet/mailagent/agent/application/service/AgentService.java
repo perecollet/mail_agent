@@ -1,6 +1,7 @@
 package dev.perecollet.mailagent.agent.application.service;
 
 import dev.perecollet.mailagent.agent.application.port.in.AskAgent;
+import dev.perecollet.mailagent.agent.application.port.out.AgentMetrics;
 import dev.perecollet.mailagent.agent.application.port.out.ContentBlock;
 import dev.perecollet.mailagent.agent.application.port.out.ConversationRepository;
 import dev.perecollet.mailagent.agent.application.port.out.LlmClient;
@@ -61,6 +62,9 @@ import tools.jackson.databind.node.ObjectNode;
  * call whose reply could not be read, when the API reported its usage. A failed call
  * or store ends the run as {@link RunStatus#FAILED} with a generic message; nothing of it reaches the user and
  * {@link #ask} never throws for it.
+ *
+ * <p>Metrics (design §14): each {@code ask} reports its outcome once; each billed call its tokens and cost (the
+ * same values stored in the run), each API call its latency and each tool call its name and outcome.
  */
 public class AgentService implements AskAgent {
 
@@ -78,17 +82,19 @@ public class AgentService implements AskAgent {
     private final ConversationRepository conversations;
     private final RunRepository runs;
     private final AgentSettings settings;
+    private final AgentMetrics metrics;
     private final Clock clock;
     private final List<ToolDefinition> toolDefinitions;
 
     public AgentService(LlmClient llm, ToolRegistry tools, CostCalculator costs, ConversationRepository conversations,
-            RunRepository runs, AgentSettings settings, Clock clock) {
+            RunRepository runs, AgentSettings settings, AgentMetrics metrics, Clock clock) {
         this.llm = Objects.requireNonNull(llm, "llm");
         this.tools = Objects.requireNonNull(tools, "tools");
         this.costs = Objects.requireNonNull(costs, "costs");
         this.conversations = Objects.requireNonNull(conversations, "conversations");
         this.runs = Objects.requireNonNull(runs, "runs");
         this.settings = Objects.requireNonNull(settings, "settings");
+        this.metrics = Objects.requireNonNull(metrics, "metrics");
         this.clock = Objects.requireNonNull(clock, "clock");
         if (!costs.supports(settings.model())) {
             throw new IllegalArgumentException("No prices configured for model " + settings.model());
@@ -106,30 +112,36 @@ public class AgentService implements AskAgent {
         }
         Instant startedAt = clock.instant();
         Run run = null;
+        AgentReply reply;
         try {
             if (spentToday().compareTo(settings.dailyBudgetUsd()) >= 0) {
                 AgentRun refused = AgentRun.budgetExceeded(UUID.randomUUID(), null, settings.model(), startedAt);
                 runs.save(refused);
                 log.info("Agent run {} refused: daily budget of {} USD reached", refused.id(),
                         settings.dailyBudgetUsd());
-                return AgentReply.budgetExceeded();
+                reply = AgentReply.budgetExceeded();
+            } else {
+                Conversation conversation = conversations.findOpen(chatId)
+                        .orElseGet(() -> conversations.open(chatId, startedAt));
+                run = new Run(AgentRun.start(UUID.randomUUID(), conversation.id(), settings.model(), startedAt));
+                runs.save(run.state);
+                reply = run.answer(conversation, question);
             }
-            Conversation conversation = conversations.findOpen(chatId)
-                    .orElseGet(() -> conversations.open(chatId, startedAt));
-            run = new Run(AgentRun.start(UUID.randomUUID(), conversation.id(), settings.model(), startedAt));
-            runs.save(run.state);
-            return run.answer(conversation, question);
         } catch (LlmException e) {
             log.warn("Agent run {} failed: {}", run == null ? "-" : run.state.id(), e.getMessage());
             if (run == null) {
-                return AgentReply.failed();
+                reply = AgentReply.failed();
+            } else {
+                e.usage().ifPresent(run::recordBilledFailure);
+                reply = run.fail(MODEL_CALL_FAILED);
             }
-            e.usage().ifPresent(run::recordBilledFailure);
-            return run.fail(MODEL_CALL_FAILED);
         } catch (RuntimeException e) {
             log.error("Agent run {} failed", run == null ? "-" : run.state.id(), e);
-            return run == null ? AgentReply.failed() : run.fail(UNEXPECTED_ERROR);
+            reply = run == null ? AgentReply.failed() : run.fail(UNEXPECTED_ERROR);
         }
+        // the single exit: exactly one outcome per question
+        metrics.runFinished(reply.status(), run == null ? 0 : run.state.iterations());
+        return reply;
     }
 
     private BigDecimal spentToday() {
@@ -196,6 +208,7 @@ public class AgentService implements AskAgent {
             try {
                 BigDecimal cost = costs.cost(settings.model(), usage);
                 state = state.withIteration(usage, cost);
+                metrics.tokensBilled(settings.model(), usage, cost);
                 log.info("Agent run {} call {}: unreadable reply, input={} output={} cache_read={} cache_write={} "
                         + "cost={} USD", state.id(), state.iterations(), usage.inputTokens(), usage.outputTokens(),
                         usage.cacheReadTokens(), usage.cacheWriteTokens(), cost);
@@ -205,10 +218,17 @@ public class AgentService implements AskAgent {
         }
 
         private LlmResponse call(String system, List<LlmMessage> messages, List<ToolDefinition> offered) {
-            LlmResponse response = llm.create(
-                    new LlmRequest(settings.model(), settings.maxTokens(), system, messages, offered));
+            LlmRequest request = new LlmRequest(settings.model(), settings.maxTokens(), system, messages, offered);
+            LlmResponse response;
+            long startNanos = System.nanoTime();
+            try {
+                response = llm.create(request);
+            } finally {
+                metrics.llmCall(settings.model(), Duration.ofNanos(System.nanoTime() - startNanos));
+            }
             BigDecimal cost = costs.cost(settings.model(), response.usage());
             state = state.withIteration(response.usage(), cost);
+            metrics.tokensBilled(settings.model(), response.usage(), cost);
             runs.save(state);
             log.info("Agent run {} call {}: stop={} input={} output={} cache_read={} cache_write={} cost={} USD",
                     state.id(), state.iterations(), response.stopReason(), response.usage().inputTokens(),
@@ -224,6 +244,7 @@ public class AgentService implements AskAgent {
                 long startNanos = System.nanoTime();
                 ToolResult result = execute(toolUse);
                 Duration duration = Duration.ofNanos(System.nanoTime() - startNanos);
+                metrics.toolCall(toolUse.name(), result.error());
                 Integer items = result.error() ? null : returned.add(result.content());
                 runs.recordToolCall(new ToolCallAudit(
                         state.id(), state.iterations(), storable(toolUse.name()), auditInput(toolUse.inputJson()), items,

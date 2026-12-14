@@ -23,6 +23,11 @@ public record Spending(BigDecimal today, BigDecimal thisMonth, BigDecimal dailyB
         return today.compareTo(dailyBudget) >= 0;
     }
 
+    /** What is left of today's budget; never negative, since a run can overshoot the budget it started under. */
+    public BigDecimal remainingToday() {
+        return dailyBudget.subtract(today).max(BigDecimal.ZERO);
+    }
+
     private static void requireNonNegative(BigDecimal amount, String name) {
         Objects.requireNonNull(amount, name);
         if (amount.signum() < 0) {

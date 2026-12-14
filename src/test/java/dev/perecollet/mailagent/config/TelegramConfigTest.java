@@ -11,6 +11,8 @@ import dev.perecollet.mailagent.mail.application.port.in.ViewEmail;
 import dev.perecollet.mailagent.sync.application.port.in.GetSyncStatus;
 import dev.perecollet.mailagent.telegram.application.port.out.AttachmentDownloader;
 import dev.perecollet.mailagent.telegram.adapter.in.bot.TelegramBotRunner;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -113,6 +115,11 @@ class TelegramConfigTest {
         @Bean
         AttachmentDownloader attachmentDownloader() {
             return mock(AttachmentDownloader.class);
+        }
+
+        @Bean
+        MeterRegistry meterRegistry() {
+            return new SimpleMeterRegistry();
         }
     }
 
