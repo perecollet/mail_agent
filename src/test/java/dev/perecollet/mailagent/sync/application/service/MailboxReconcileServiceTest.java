@@ -579,6 +579,17 @@ class MailboxReconcileServiceTest {
     }
 
     @Test
+    void aFolderThatCannotBeRegisteredIsCountedAsOther() {
+        folders(INBOX);
+        when(syncState.loadOrCreate(ACCOUNT_ID, INBOX)).thenThrow(new IllegalStateException("database down"));
+
+        service.reconcileAccount(ACCOUNT);
+
+        assertThat(metrics.errors).containsExactly(
+                new RecordingSyncMetrics.Error(ACCOUNT_ID, SyncFailureReason.OTHER));
+    }
+
+    @Test
     void anAccountThatCannotBeOpenedCountsItsReason() {
         when(mailServer.open(ACCOUNT)).thenThrow(
                 new MailServerException("Cannot connect", SyncFailureReason.CONNECTION));

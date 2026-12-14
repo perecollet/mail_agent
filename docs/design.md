@@ -912,11 +912,12 @@ Metrics leave the process, so they follow the same rule as the logs: no email co
 
 - **Duration** covers one `MailboxSyncService.syncAccount`: open, every folder (incremental and flags) and
   close, also when `open` throws. Measured with `System.nanoTime()`, not the injected `Clock`. `outcome=failure`
-  when `open` or the folder listing throws, or any `INCREMENTAL` or `FLAGS` run of the account failed (those
-  failures are caught per folder and only show in the results). `last.success` moves only on success.
+  when `open` or the folder listing throws, a resolved folder cannot be registered in `folder`, or any
+  `INCREMENTAL` or `FLAGS` run of the account failed (those failures are caught per folder and only show in the
+  results). `last.success` moves only on success.
 - **Fetched** is added after each successful incremental folder pass, 0 included (which creates the series).
-- **Errors** count one per failed account open (sync or reconciliation) and per failed folder pass
-  (incremental, flags, reconcile). The reason comes from `MailServerException.reason()`, set by the IMAP adapter
+- **Errors** count one per failed account open, per folder that cannot be registered and per failed folder pass
+  (incremental, flags, reconcile). The counter is shared by the sync and reconciliation jobs. The reason comes from `MailServerException.reason()`, set by the IMAP adapter
   from the cause chain: `AuthenticationFailedException` → `auth`; `SocketTimeoutException` → `timeout`; refused,
   unknown host, TLS, socket, closed store or folder, Angus `ConnectionException` → `connection` (and any other
   `MessagingException` while connecting); anything else, database errors included → `other`.

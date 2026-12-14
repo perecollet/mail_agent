@@ -691,6 +691,19 @@ class MailboxSyncServiceTest {
                 new RecordingSyncMetrics.Error(ACCOUNT_ID, SyncFailureReason.OTHER));
     }
 
+    @Test
+    void aFolderThatCannotBeRegisteredFailsTheAccountSyncAndIsCounted() {
+        when(session.resolveFolders(ACCOUNT.folders())).thenReturn(List.of(INBOX));
+        when(syncState.loadOrCreate(ACCOUNT_ID, INBOX)).thenThrow(new IllegalStateException("database down"));
+
+        assertThat(service.syncAccount(ACCOUNT)).isEmpty();
+
+        assertThat(metrics.synced).singleElement()
+                .satisfies(synced -> assertThat(synced.succeeded()).isFalse());
+        assertThat(metrics.errors).containsExactly(
+                new RecordingSyncMetrics.Error(ACCOUNT_ID, SyncFailureReason.OTHER));
+    }
+
     @ParameterizedTest
     @EnumSource(SyncFailureReason.class)
     void theReasonClassifiedByTheAdapterIsCounted(SyncFailureReason reason) {

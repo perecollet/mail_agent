@@ -91,6 +91,7 @@ public class MailboxReconcileService implements ReconcileMailbox {
                     cursor = syncState.loadOrCreate(account.id(), folder);
                 } catch (RuntimeException e) {
                     log.error("Cannot register folder {} of account {}", folder.name(), account.id(), e);
+                    metrics.error(account.id(), FailureReasons.of(e));
                     continue;
                 }
                 reconcileFolder(session, cursor).ifPresent(result -> record(result, folder, account, results));

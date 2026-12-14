@@ -71,9 +71,9 @@ public class MailboxSyncService implements SyncMailbox {
         long start = System.nanoTime();
         boolean succeeded = false;
         try {
-            List<SyncRunResult> results = syncFolders(account);
-            succeeded = results.stream().allMatch(SyncRunResult::succeeded);
-            return results;
+            AccountPass pass = syncFolders(account);
+            succeeded = pass.allFoldersRegistered() && pass.results().stream().allMatch(SyncRunResult::succeeded);
+            return pass.results();
         } catch (RuntimeException e) {
             metrics.error(account.id(), FailureReasons.of(e));
             throw e;
@@ -83,8 +83,13 @@ public class MailboxSyncService implements SyncMailbox {
         }
     }
 
-    private List<SyncRunResult> syncFolders(MailAccount account) {
+    /** The runs of one account sync, and whether every resolved folder could be registered (it has no run if not). */
+    private record AccountPass(List<SyncRunResult> results, boolean allFoldersRegistered) {
+    }
+
+    private AccountPass syncFolders(MailAccount account) {
         List<SyncRunResult> results = new ArrayList<>();
+        boolean allFoldersRegistered = true;
         MailboxSession session = mailServer.open(account);
         try {
             for (FolderRef folder : session.resolveFolders(account.folders())) {
@@ -93,6 +98,8 @@ public class MailboxSyncService implements SyncMailbox {
                     cursor = syncState.loadOrCreate(account.id(), folder);
                 } catch (RuntimeException e) {
                     log.error("Cannot register folder {} of account {}", folder.name(), account.id(), e);
+                    metrics.error(account.id(), FailureReasons.of(e));
+                    allFoldersRegistered = false;
                     continue;
                 }
                 FolderOutcome incremental = syncFolder(session, cursor);
@@ -105,7 +112,7 @@ public class MailboxSyncService implements SyncMailbox {
         } finally {
             closeQuietly(session, account);
         }
-        return results;
+        return new AccountPass(results, allFoldersRegistered);
     }
 
     private void record(SyncRunResult result, FolderRef folder, MailAccount account, List<SyncRunResult> results) {
