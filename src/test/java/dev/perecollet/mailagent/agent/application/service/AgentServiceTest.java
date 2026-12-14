@@ -72,6 +72,7 @@ class AgentServiceTest {
     private final ConversationRepository conversations = mock(ConversationRepository.class);
     private final RunRepository runs = mock(RunRepository.class);
     private final Clock clock = Clock.fixed(NOW, ZONE);
+    private final RecordingAgentMetrics metrics = new RecordingAgentMetrics();
 
     @BeforeEach
     void setUp() {
@@ -83,7 +84,7 @@ class AgentServiceTest {
 
     private AgentService service(int maxIterations) {
         AgentSettings settings = new AgentSettings(MODEL, 1024, maxIterations, 6, BigDecimal.ONE, List.of("gmail"));
-        return new AgentService(llm, tools, COSTS, conversations, runs, settings, clock);
+        return new AgentService(llm, tools, COSTS, conversations, runs, settings, metrics, clock);
     }
 
     private static LlmResponse answer(String text) {
@@ -213,6 +214,27 @@ class AgentServiceTest {
         assertThat(run.iterations()).isEqualTo(2);
         assertThat(run.usage()).isEqualTo(USAGE.plus(USAGE));
         assertThat(run.costUsd()).isEqualByComparingTo(CALL_COST.add(CALL_COST));
+
+        assertThat(metrics.finished).containsExactly(new RecordingAgentMetrics.Finished(RunStatus.COMPLETED, 2));
+        assertThat(metrics.billed).as("the same usage and cost stored in the run")
+                .containsExactly(new RecordingAgentMetrics.Billed(MODEL, USAGE, CALL_COST),
+                        new RecordingAgentMetrics.Billed(MODEL, USAGE, CALL_COST));
+        assertThat(metrics.llmCalls).hasSize(2).allMatch(duration -> !duration.isNegative());
+        assertThat(metrics.toolCalls).containsExactly(new RecordingAgentMetrics.ToolCall("search_emails", false));
+    }
+
+    @Test
+    void reportsAToolNameTheModelInventedAsIsForTheAdapterToBound() {
+        when(tools.execute(eq("delete_everything"), any())).thenReturn(new ToolResult("Unknown tool.", true));
+        when(llm.create(any())).thenReturn(
+                new LlmResponse(StopReason.TOOL_USE,
+                        List.of(new ContentBlock.ToolUse("tu_1", "delete_everything", "{}")), USAGE),
+                answer("Nothing."));
+
+        service(6).ask(CHAT_ID, "Search");
+
+        assertThat(metrics.toolCalls).containsExactly(new RecordingAgentMetrics.ToolCall("delete_everything", true));
+        assertThat(metrics.finished).containsExactly(new RecordingAgentMetrics.Finished(RunStatus.COMPLETED, 2));
     }
 
     @Test
@@ -226,6 +248,7 @@ class AgentServiceTest {
         assertThat(reply.status()).isEqualTo(RunStatus.COMPLETED);
         assertThat(requests(2).get(1).messages().getLast().content()).containsExactly(
                 new ContentBlock.ToolResult("tu_1", "Invalid arguments: limit must be at most 25.", true));
+        assertThat(metrics.toolCalls).containsExactly(new RecordingAgentMetrics.ToolCall("search_emails", true));
         ArgumentCaptor<ToolCallAudit> audit = ArgumentCaptor.forClass(ToolCallAudit.class);
         verify(runs).recordToolCall(audit.capture());
         assertThat(audit.getValue().error()).isEqualTo("Invalid arguments: limit must be at most 25.");
@@ -275,6 +298,10 @@ class AgentServiceTest {
         ArgumentCaptor<ToolCallAudit> audit = ArgumentCaptor.forClass(ToolCallAudit.class);
         verify(runs, times(2)).recordToolCall(audit.capture());
         assertThat(audit.getAllValues()).extracting(ToolCallAudit::iteration).containsExactly(1, 2);
+
+        assertThat(metrics.finished).containsExactly(new RecordingAgentMetrics.Finished(RunStatus.MAX_ITERATIONS, 3));
+        assertThat(metrics.billed).hasSize(3);
+        assertThat(metrics.llmCalls).hasSize(3);
     }
 
     @Test
@@ -293,6 +320,12 @@ class AgentServiceTest {
         verify(conversations, never()).findOpen(anyLong());
         assertThat(run.iterations()).isZero();
         assertThat(run.costUsd()).isZero();
+
+        assertThat(metrics.finished)
+                .containsExactly(new RecordingAgentMetrics.Finished(RunStatus.BUDGET_EXCEEDED, 0));
+        assertThat(metrics.billed).as("no tokens or cost").isEmpty();
+        assertThat(metrics.llmCalls).as("no latency").isEmpty();
+        assertThat(metrics.toolCalls).isEmpty();
     }
 
     @Test
@@ -319,6 +352,10 @@ class AgentServiceTest {
         assertThat(run.errorMessage()).isEqualTo(AgentService.MODEL_CALL_FAILED);
         assertThat(run.iterations()).isEqualTo(1);
         assertThat(run.costUsd()).isEqualByComparingTo(CALL_COST);
+
+        assertThat(metrics.finished).containsExactly(new RecordingAgentMetrics.Finished(RunStatus.FAILED, 1));
+        assertThat(metrics.billed).containsExactly(new RecordingAgentMetrics.Billed(MODEL, USAGE, CALL_COST));
+        assertThat(metrics.llmCalls).as("the failed call is timed too").hasSize(2);
     }
 
     @Test
@@ -334,6 +371,11 @@ class AgentServiceTest {
         assertThat(run.iterations()).isEqualTo(1);
         assertThat(run.usage()).isEqualTo(billed);
         assertThat(run.costUsd()).isEqualByComparingTo("0.002");
+
+        assertThat(metrics.billed).as("the billed failure counts like a call")
+                .containsExactly(new RecordingAgentMetrics.Billed(MODEL, billed, new BigDecimal("0.002000")));
+        assertThat(metrics.llmCalls).hasSize(1);
+        assertThat(metrics.finished).containsExactly(new RecordingAgentMetrics.Finished(RunStatus.FAILED, 1));
     }
 
     @Test
@@ -415,6 +457,7 @@ class AgentServiceTest {
 
         assertThat(service(6).ask(CHAT_ID, "Hi")).isEqualTo(AgentReply.failed());
         verify(llm, never()).create(any());
+        assertThat(metrics.finished).containsExactly(new RecordingAgentMetrics.Finished(RunStatus.FAILED, 0));
     }
 
     @Test
@@ -442,7 +485,7 @@ class AgentServiceTest {
         AgentSettings settings = new AgentSettings(MODEL, 1024, 6, 0, BigDecimal.ONE, List.of("gmail"));
         when(llm.create(any())).thenReturn(answer("Ok."));
 
-        new AgentService(llm, tools, COSTS, conversations, runs, settings, clock).ask(CHAT_ID, "Hi");
+        new AgentService(llm, tools, COSTS, conversations, runs, settings, metrics, clock).ask(CHAT_ID, "Hi");
 
         verify(conversations, never()).recentTurns(anyLong(), anyInt());
         assertThat(requests(1).getFirst().messages()).containsExactly(question("Hi"));
@@ -460,7 +503,7 @@ class AgentServiceTest {
     void rejectsAModelWithoutPrices() {
         AgentSettings settings = new AgentSettings("unpriced", 1024, 6, 6, BigDecimal.ONE, List.of("gmail"));
 
-        assertThatThrownBy(() -> new AgentService(llm, tools, COSTS, conversations, runs, settings, clock))
+        assertThatThrownBy(() -> new AgentService(llm, tools, COSTS, conversations, runs, settings, metrics, clock))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("unpriced");
     }

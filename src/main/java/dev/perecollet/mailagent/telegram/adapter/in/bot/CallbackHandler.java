@@ -13,6 +13,7 @@ import dev.perecollet.mailagent.telegram.application.port.out.AttachmentDownload
 import dev.perecollet.mailagent.telegram.application.port.out.AttachmentDownloader.Result;
 import dev.perecollet.mailagent.telegram.application.port.out.AttachmentDownloader.Source;
 import dev.perecollet.mailagent.telegram.application.port.out.AttachmentDownloader.TooLarge;
+import dev.perecollet.mailagent.telegram.application.port.out.TelegramMetrics.UpdateResult;
 import java.io.ByteArrayInputStream;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -90,30 +91,34 @@ public class CallbackHandler {
         }
     }
 
-    /** Handles one button press; never throws for a Telegram failure. */
-    public void handle(CallbackQuery query) {
+    /**
+     * Handles one button press; never throws for a Telegram failure. Returns how it ended, for the bot's metrics:
+     * a user outside the allowlist is {@code REJECTED_ALLOWLIST}, a press that cannot be checked or was not offered
+     * is {@code IGNORED}, a failure to show the email or send the attachment is {@code ERROR}.
+     */
+    public UpdateResult handle(CallbackQuery query) {
         long userId = query.getFrom().getId();
         if (!allowedChatIds.contains(userId)) {
             log.info("Ignored button press from user {}: not in the allowlist", userId);
-            return;
+            return UpdateResult.REJECTED_ALLOWLIST;
         }
         if (!(query.getMessage() instanceof Message message)) {
             // no message (inline mode) or one the bot can no longer read: its buttons cannot be checked
             answer(query, EXPIRED_BUTTON);
-            return;
+            return UpdateResult.IGNORED;
         }
         long chatId = message.getChatId();
         if (chatId != userId || !Boolean.TRUE.equals(message.getChat().isUserChat())) {
             log.info("Ignored button press from user {}: not in its private chat", userId);
             answer(query, INVALID_BUTTON);
-            return;
+            return UpdateResult.IGNORED;
         }
         String data = query.getData();
         Matcher matcher = data == null ? null : DATA.matcher(data);
         if (matcher == null || !matcher.matches() || !isOnMessage(message, data)) {
             log.warn("Refused button press in chat {}: data not offered by the message", chatId);
             answer(query, INVALID_BUTTON);
-            return;
+            return UpdateResult.IGNORED;
         }
         answer(query, null);
         long id = Long.parseLong(matcher.group(2));
@@ -128,7 +133,9 @@ public class CallbackHandler {
             // e.g. the database is down; the button was already answered, so the user hears back here
             log.error("Button {}:{} failed: {}", matcher.group(1), id, e.getClass().getSimpleName());
             send(renderer.plain(chatId, view ? VIEW_FAILED : DOWNLOAD_FAILED));
+            return UpdateResult.ERROR;
         }
+        return UpdateResult.HANDLED;
     }
 
     /** Whether one of the message's own inline buttons carries {@code data}: Telegram reports the sent keyboard. */

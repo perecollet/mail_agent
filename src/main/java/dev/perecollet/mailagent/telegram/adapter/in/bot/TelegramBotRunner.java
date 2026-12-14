@@ -7,6 +7,7 @@ import dev.perecollet.mailagent.mail.application.port.in.LocateAttachment;
 import dev.perecollet.mailagent.mail.application.port.in.ViewEmail;
 import dev.perecollet.mailagent.sync.application.port.in.GetSyncStatus;
 import dev.perecollet.mailagent.telegram.application.port.out.AttachmentDownloader;
+import dev.perecollet.mailagent.telegram.application.port.out.TelegramMetrics;
 import java.time.ZoneId;
 import java.util.Objects;
 import org.slf4j.Logger;
@@ -38,17 +39,19 @@ public final class TelegramBotRunner implements SmartLifecycle {
     /**
      * A runner for a bot that answers the allowed chats of {@code settings}: questions through {@code agent},
      * commands through the other use cases, with dates shown in {@code zone}, and buttons with {@code viewEmail},
-     * {@code locateAttachment} and {@code downloader}.
+     * {@code locateAttachment} and {@code downloader}; every update is counted by {@code metrics}.
      */
     public static TelegramBotRunner create(TelegramBotSettings settings, AskAgent agent,
             ResetConversation resetConversation, GetSpending getSpending, GetSyncStatus getSyncStatus, ZoneId zone,
-            ViewEmail viewEmail, LocateAttachment locateAttachment, AttachmentDownloader downloader) {
+            ViewEmail viewEmail, LocateAttachment locateAttachment, AttachmentDownloader downloader,
+            TelegramMetrics metrics) {
         var telegram = new OkHttpTelegramClient(settings.botToken());
         var renderer = new ReplyRenderer();
         var commands = new CommandHandler(resetConversation, getSpending, getSyncStatus, renderer, zone);
         var callbacks = new CallbackHandler(
                 viewEmail, locateAttachment, downloader, telegram, renderer, settings.allowedChatIds());
-        var bot = new MailAgentBot(agent, commands, telegram, renderer, callbacks, settings.allowedChatIds());
+        var bot = new MailAgentBot(
+                agent, commands, telegram, renderer, callbacks, settings.allowedChatIds(), metrics);
         return new TelegramBotRunner(settings.botToken(), bot);
     }
 

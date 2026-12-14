@@ -112,7 +112,8 @@ class SyncMetricsIT {
         List<String> samples = body.lines().filter(line -> line.startsWith("mailagent_")).toList();
         assertThat(samples).isNotEmpty().allMatch(line -> line.contains("application=\"mail-agent\""));
         assertThat(samples).filteredOn(line -> line.contains("_bucket{"))
-                .allMatch(line -> line.startsWith("mailagent_sync_duration_seconds_bucket{"));
+                .allMatch(line -> line.startsWith("mailagent_sync_duration_seconds_bucket{")
+                        || line.startsWith("mailagent_agent_llm_latency_seconds_bucket{"));
 
         assertThat(inboxFlags()).as("nothing deleted, nothing marked as read").singleElement()
                 .satisfies(flags -> assertThat(flags.contains(Flags.Flag.SEEN)).isFalse());
