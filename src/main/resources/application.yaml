@@ -26,14 +26,27 @@ spring:
       pool:
         size: 1
       thread-name-prefix: sync-
+# Observability (design §14): only health and the Prometheus scrape are exposed, on the internal network.
 management:
   endpoints:
     web:
       exposure:
-        include: health
+        include: health,prometheus
   endpoint:
     health:
       show-details: never
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    # Histogram buckets only for the account sync timer (dotted keys need brackets). The default 30s top bucket
+    # is too low for an initial import.
+    distribution:
+      percentiles-histogram:
+        "[mailagent.sync.duration]": true
+      minimum-expected-value:
+        "[mailagent.sync.duration]": 100ms
+      maximum-expected-value:
+        "[mailagent.sync.duration]": 30m
 
 logging:
   level:

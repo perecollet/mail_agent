@@ -18,8 +18,10 @@ import dev.perecollet.mailagent.architecture.fixtures.mailcalls.FolderOpener;
 import dev.perecollet.mailagent.architecture.fixtures.mailcalls.MessageFlagger;
 import dev.perecollet.mailagent.architecture.fixtures.mailcalls.ReadOnlyReader;
 import dev.perecollet.mailagent.architecture.fixtures.mailcalls.TransportUser;
+import dev.perecollet.mailagent.architecture.fixtures.metrics.MicrometerOutsideMetricsAdapter;
 import dev.perecollet.mailagent.architecture.fixtures.sync.application.ApplicationUsingAdapter;
 import dev.perecollet.mailagent.architecture.fixtures.telegram.TelegramOutsideAdapter;
+import dev.perecollet.mailagent.sync.adapter.out.metrics.MicrometerSyncMetrics;
 import dev.perecollet.mailagent.telegram.adapter.in.bot.MailAgentBot;
 import dev.perecollet.mailagent.telegram.selftestfixture.TelegramUsingAgentService;
 import dev.perecollet.mailagent.architecture.fixtures.sync.application.PlainApplication;
@@ -92,6 +94,13 @@ class ArchitectureRulesSelfTest {
     void telegramBotsOutsideTheTelegramAdapterIsRejected() {
         assertViolated(ArchitectureTest.TELEGRAM_ONLY_IN_TELEGRAM_ADAPTER, TelegramOutsideAdapter.class);
         assertSatisfied(ArchitectureTest.TELEGRAM_ONLY_IN_TELEGRAM_ADAPTER, MailAgentBot.class, PlainDomain.class);
+    }
+
+    @Test
+    void micrometerOutsideTheMetricsAdaptersIsRejected() {
+        assertViolated(ArchitectureTest.MICROMETER_ONLY_IN_METRICS_ADAPTERS, MicrometerOutsideMetricsAdapter.class);
+        assertSatisfied(ArchitectureTest.MICROMETER_ONLY_IN_METRICS_ADAPTERS,
+                MicrometerSyncMetrics.class, dev.perecollet.mailagent.config.SyncConfig.class, PlainDomain.class);
     }
 
     @Test

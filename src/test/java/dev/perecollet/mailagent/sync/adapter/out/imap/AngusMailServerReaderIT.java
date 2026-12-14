@@ -9,6 +9,7 @@ import com.icegreen.greenmail.junit5.GreenMailExtension;
 import com.icegreen.greenmail.user.GreenMailUser;
 import com.icegreen.greenmail.util.ServerSetupTest;
 import dev.perecollet.mailagent.sync.application.port.out.MailServerException;
+import dev.perecollet.mailagent.sync.domain.SyncFailureReason;
 import dev.perecollet.mailagent.sync.application.port.out.MailboxSession;
 import dev.perecollet.mailagent.sync.application.service.SyncSettings;
 import dev.perecollet.mailagent.sync.domain.ExtractionStatus;
@@ -104,7 +105,8 @@ class AngusMailServerReaderIT {
     void aWrongPasswordFailsWithoutRevealingCredentials() {
         Throwable thrown = catchThrowable(() -> reader.open(account("wrong-invented-password")));
 
-        assertThat(thrown).isInstanceOf(MailServerException.class);
+        assertThat(thrown).isInstanceOfSatisfying(MailServerException.class,
+                failure -> assertThat(failure.reason()).isEqualTo(SyncFailureReason.AUTH));
         StringWriter stackTrace = new StringWriter();
         thrown.printStackTrace(new PrintWriter(stackTrace));
         assertThat(stackTrace.toString()).doesNotContain(LOGIN, "wrong-invented-password", PASSWORD);

@@ -38,6 +38,7 @@ this document in the same pull request.
 | LLM | Anthropic Java SDK (`com.anthropic:anthropic-java`) | Added in phase 3; own tool-use loop |
 | Default model | `claude-haiku-5-5` | Configurable |
 | Telegram | TelegramBots (`telegrambots-longpolling` + `telegrambots-client`) | Added in phase 4; long polling, no inbound port |
+| Metrics | Spring Boot Actuator, Micrometer, `micrometer-registry-prometheus` | `/actuator/prometheus` on the internal network only; see §14 |
 | Tests | JUnit 5, Mockito, AssertJ, Testcontainers 2 (Postgres), GreenMail 2.1 (IMAP), ArchUnit 1.5 | |
 
 Versions are pinned in `pom.xml`. Dependencies are added in the phase that first needs them.
@@ -58,10 +59,10 @@ dev.perecollet.mailagent
 │   ├── MailAgentProperties            mailagent.* (accounts, sync, privacy, timezone)
 │   ├── ClockConfig                    Clock in mailagent.timezone (injectable in tests)
 │   ├── SchedulingConfig               @EnableScheduling (single-thread pool, design D9)
-│   ├── SyncConfig                     MailAccounts, SyncSettings, ImapSettings, MessageNormalizer and the
+│   ├── SyncConfig                     MailAccounts, SyncSettings, ImapSettings, MessageNormalizer, the
 │   │                                  SyncMailbox, ReconcileMailbox, CleanupSyncRuns and GetSyncStatus use
 │   │                                  cases, built from mailagent.*; AttachmentFetcher as telegram's
-│   │                                  AttachmentDownloader
+│   │                                  AttachmentDownloader; MicrometerSyncMetrics over the MeterRegistry (§14)
 │   └── MailConfig                     PrivacyPolicy (from mailagent.privacy), ImportancePolicy,
 │                                      JdbcEmailQueryRepository (own addresses = every account's addresses)
 │                                      and MailQueryService
@@ -90,7 +91,7 @@ dev.perecollet.mailagent
 │
 ├── sync/                              IMAP → Postgres ingestion (no AI)
 │   ├── domain/
-│   │   ├── FolderRole, Direction, SyncKind, ExtractionStatus                 (enums)
+│   │   ├── FolderRole, Direction, SyncKind, ExtractionStatus, SyncFailureReason (enums)
 │   │   ├── FolderRef, MailboxStatus, MailAccount, MailAccounts, SyncRunResult (values)
 │   │   ├── FolderSyncStatus           last sync of a folder + latest failure of each run kind (/estado)
 │   │   ├── FolderCursor               UIDVALIDITY + last UID of one folder (immutable)
@@ -104,14 +105,16 @@ dev.perecollet.mailagent
 │   │   └── MessageIds                 normalizes Message-ID / In-Reply-To / References
 │   ├── application/
 │   │   ├── port/in/   SyncMailbox, ReconcileMailbox, CleanupSyncRuns, GetSyncStatus
-│   │   ├── port/out/  MailServerReader, MailboxSession, MailServerException, EmailStore, SyncStateRepository
+│   │   ├── port/out/  MailServerReader, MailboxSession, MailServerException (+ SyncFailureReason), EmailStore,
+│   │   │              SyncStateRepository, SyncMetrics (§14)
 │   │   └── service/   MailboxSyncService, MailboxReconcileService, SyncRunCleanupService, SyncStatusService,
 │   │                  SyncSettings
 │   └── adapter/
 │       ├── in/scheduler/   SyncScheduler                      (@Scheduled)
 │       └── out/
 │           ├── imap/         AngusMailServerReader, AngusMailboxSession, ImapSettings, MimeParser, HtmlToText (implements HtmlTextConverter), PdfTextExtractor, AttachmentFetcher (implements telegram's AttachmentDownloader)
-│           └── persistence/  JdbcEmailStore, JdbcSyncStateRepository
+│           ├── persistence/  JdbcEmailStore, JdbcSyncStateRepository
+│           └── metrics/      MicrometerSyncMetrics (implements SyncMetrics; the only sync code that knows Micrometer)
 │
 ├── agent/                             tool-use loop
 │   ├── domain/
@@ -155,13 +158,15 @@ Packages are created when their first class is written; the tree above is the ta
 (production classes only). Rules on contexts that do not exist yet pass until their first class is written.
 
 - `..domain..` does not depend on Spring, Jakarta Mail/Angus, JDBC (`java.sql`, `javax.sql`,
-  `org.springframework.jdbc`), JPA, the Anthropic SDK, TelegramBots, Jsoup or PDFBox. HTML and PDF parsing reach
-  the domain only through domain interfaces (`HtmlTextConverter`) implemented in adapters.
+  `org.springframework.jdbc`), JPA, the Anthropic SDK, TelegramBots, Jsoup, PDFBox or Micrometer. HTML and PDF
+  parsing reach the domain only through domain interfaces (`HtmlTextConverter`) implemented in adapters.
 - `..application..` does not depend on `..adapter..`, nor on any of the technologies above: services are
   plain classes wired in `config`.
 - Only `sync.adapter.out.imap` imports `jakarta.mail..` and `org.eclipse.angus..`.
 - Only `agent.adapter.out.anthropic` imports `com.anthropic..`.
 - Only `telegram.adapter..` imports `org.telegram..`.
+- Only `..adapter.out.metrics..` and `config..` import `io.micrometer..` (config only hands the `MeterRegistry` to
+  the metrics adapters it builds). Metrics reach the application only through out ports such as `SyncMetrics`.
 - The `agent` context never uses `ViewEmail`, `LocateAttachment` or `telegram.application.port.out`: they serve the
   bot's buttons, are not redacted (D6) and must never feed the model.
 - JPA (`jakarta.persistence..`, `org.hibernate..`, `org.springframework.data.jpa..`) is only used in
@@ -751,6 +756,7 @@ an injection could achieve:
 | Unauthorized access | Allowlisted chat IDs only; long polling; no published ports; other access through WireGuard |
 | Credentials or mail in cleartext on the wire | Implicit TLS (`imaps`/`gimaps`) or, for `ssl=false` accounts, plain `imap` with STARTTLS required (`starttls.enable`, `starttls.required`); server identity is always checked. The only opt-out is a package-private, test-only `ImapSettings` factory for GreenMail, not a setting |
 | Credential leaks | Secrets only in `.env` (git-ignored, `chmod 600`); records holding credentials override `toString()` |
+| Email content or protected senders in metrics | Tags only from configuration (account, folder) or enums; failures classified by exception type, never by message; no per-sender or per-email series (§14.1) |
 | Email content in logs or `sync_run` | PgJDBC `logServerErrorDetail=false`: a constraint violation never echoes the failing row (subject, body) in the exception message that is logged and stored in `sync_run.error_message` |
 | Email content in IMAP errors | `AngusMailboxSession` and `AngusMailServerReader` drop the Angus/Jakarta Mail exception (`ImapFailure`): server replies can repeat the login, folder names, search terms or message data. The `MailServerException` names the operation, account and folder (or host), plus the class names of the library exception chain and, if present, a standard IMAP response code from a fixed allowlist (e.g. `[OVERQUOTA]`); never the library messages or the cause, so nothing reaches the logs or `sync_run.error_message` through the stack trace |
 
@@ -827,6 +833,7 @@ empty account list fails at startup. Each phase adds its own record (e.g. `maila
 | IMAP | GreenMail | Incremental sync, UIDVALIDITY change, reconciliation, flags, and **server state unchanged** (no `\Seen`, nothing deleted) |
 | Agent | Mockito on `LlmClient` | tool_use → tool_result → final sequences, iteration cap, budget, tool errors, redaction of protected emails |
 | Anthropic adapter | JDK `HttpServer` stub, SDK types | Mapping tests on SDK types (tools, `cache_control`, tool calls and results, stop reasons, `usage`); one contract test over HTTP against a local stub; the API key never logged |
+| Metrics | `SimpleMeterRegistry`; recording fake `SyncMetrics`; MockMvc + GreenMail IT | Names, tags and values of every meter; outcome and error reason per failure; the real `/actuator/prometheus` scrape after a sync, with no mailbox content in it; only `health` and `prometheus` exposed |
 | Architecture | ArchUnit | Rules in §3.1 |
 
 - `*Test` are unit tests (Surefire, `./mvnw test`); `*IT` are integration tests (Failsafe, `./mvnw verify`,
@@ -856,3 +863,84 @@ empty account list fails at startup. Each phase adds its own record (e.g. `maila
   line of `/actuator/health` (details hidden) through bash's `/dev/tcp`, so no curl or wget is installed.
   Both services carry the `autoheal=true` label for the homelab's autoheal container.
 - Not published through Caddy or Cloudflare Tunnel.
+
+## 14. Observability
+
+The app exposes Prometheus metrics for a Prometheus and Grafana that live in the homelab, outside this repository.
+
+- **Endpoint.** Actuator exposes only `health` (details hidden, used by the image healthcheck) and `prometheus`,
+  at `/actuator/prometheus` on port 8080. No port is published (§13): Prometheus scrapes
+  `http://mail-agent:8080/actuator/prometheus` from a Docker network it shares with the app. Nothing else
+  (`metrics`, `env`, `beans`…) is exposed.
+- **Common tag.** Every series carries `application="mail-agent"` (`management.metrics.tags.application`).
+- **Hexagonal.** Each context that reports metrics declares an out port in `application.port.out` (`SyncMetrics`)
+  in domain terms; a Micrometer adapter in `<ctx>.adapter.out.metrics` implements it, and `config` builds it from
+  the `MeterRegistry`. Domain and application never import Micrometer (§3.1). Application tests use a recording
+  fake.
+- **Histograms.** Only timers listed under `management.metrics.distribution.percentiles-histogram` publish
+  `_bucket` series; today only `mailagent.sync.duration`, with buckets from 100 ms to 30 min (an initial import
+  takes far longer than the default 30 s top bucket). That is 66 buckets per series, two series (success,
+  failure) per account.
+- **Pre-registration.** Series that depend only on the account (timer per outcome, errors per reason,
+  `last.success`, `reconcile.deleted`) are registered at startup for every configured account, so they exist
+  (at 0) before the first cycle and alerts do not see a missing series. `last.success` starts at 0, so
+  `time() - mailagent_sync_last_success_seconds` is large until the first success.
+
+### 14.1 Privacy and cardinality
+
+Metrics leave the process, so they follow the same rule as the logs: no email content.
+
+- Allowed tag keys: `account`, `folder`, `model`, `outcome`, `direction`, `reason`, `result` and `tool` (from a
+  closed set). `account` is a configured id, `folder` a configured or resolved folder name (bounded by
+  `MAILAGENT_ACCOUNTS_n_FOLDERS`); every other value comes from an enum.
+- Never a tag (or a meter name) with a chat id, sender, recipient, address, domain, subject, email id, message
+  text, IMAP host, username or exception message. Failures are classified by exception **type** in the IMAP
+  adapter (`SyncFailureReason`); the message is never read for metrics.
+- **Protected senders (D6) cannot be inferred from any metric:** counts are aggregated per account and folder
+  only, there is no per-sender, per-domain or per-email series and no tag derived from message content, so a
+  protected email is indistinguishable from any other in the counts.
+
+### 14.2 Sync metrics
+
+| Micrometer name | Type | Tags | Exported as |
+|---|---|---|---|
+| `mailagent.sync.duration` | Timer (histogram) | `account`, `outcome=success\|failure` | `mailagent_sync_duration_seconds_{count,sum,max,bucket}` |
+| `mailagent.sync.messages.fetched` | Counter | `account`, `folder` | `mailagent_sync_messages_fetched_total` |
+| `mailagent.sync.errors` | Counter | `account`, `reason=auth\|timeout\|connection\|other` | `mailagent_sync_errors_total` |
+| `mailagent.sync.last.success` | Gauge, base unit seconds (epoch seconds; 0 = never) | `account` | `mailagent_sync_last_success_seconds` |
+| `mailagent.sync.reconcile.deleted` | Counter | `account` | `mailagent_sync_reconcile_deleted_total` |
+
+- **Duration** covers one `MailboxSyncService.syncAccount`: open, every folder (incremental and flags) and
+  close, also when `open` throws. Measured with `System.nanoTime()`, not the injected `Clock`. `outcome=failure`
+  when `open` or the folder listing throws, a resolved folder cannot be registered in `folder`, or any
+  `INCREMENTAL` or `FLAGS` run of the account failed (those failures are caught per folder and only show in the
+  results). `last.success` moves only on success.
+- **Fetched** is added after each successful incremental folder pass, 0 included (which creates the series).
+- **Errors** count one per failed account open, per folder that cannot be registered and per failed folder pass
+  (incremental, flags, reconcile). The counter is shared by the sync and reconciliation jobs. The reason comes from `MailServerException.reason()`, set by the IMAP adapter
+  from the cause chain: `AuthenticationFailedException` → `auth`; `SocketTimeoutException` → `timeout`; refused,
+  unknown host, TLS, socket, closed store or folder, Angus `ConnectionException` → `connection` (and any other
+  `MessagingException` while connecting); anything else, database errors included → `other`.
+- **Reconcile deleted** adds the emails each successful folder reconciliation marked deleted (0 included),
+  including the folders missing from the server (§5.4).
+
+A real scrape after one sync of an account `test` with one message in INBOX (buckets elided):
+
+```
+mailagent_sync_duration_seconds_count{account="test",application="mail-agent",outcome="failure"} 0
+mailagent_sync_duration_seconds_sum{account="test",application="mail-agent",outcome="failure"} 0.0
+mailagent_sync_duration_seconds_count{account="test",application="mail-agent",outcome="success"} 1
+mailagent_sync_duration_seconds_sum{account="test",application="mail-agent",outcome="success"} 0.075034833
+mailagent_sync_duration_seconds_max{account="test",application="mail-agent",outcome="failure"} 0.0
+mailagent_sync_duration_seconds_max{account="test",application="mail-agent",outcome="success"} 0.075034833
+mailagent_sync_duration_seconds_bucket{account="test",application="mail-agent",outcome="success",le="0.1"} 1
+mailagent_sync_duration_seconds_bucket{account="test",application="mail-agent",outcome="success",le="1800.0"} 1
+mailagent_sync_duration_seconds_bucket{account="test",application="mail-agent",outcome="success",le="+Inf"} 1
+mailagent_sync_errors_total{account="test",application="mail-agent",reason="auth"} 0.0
+mailagent_sync_errors_total{account="test",application="mail-agent",reason="connection"} 0.0
+mailagent_sync_errors_total{account="test",application="mail-agent",reason="other"} 0.0
+mailagent_sync_errors_total{account="test",application="mail-agent",reason="timeout"} 0.0
+mailagent_sync_last_success_seconds{account="test",application="mail-agent"} 1.797243015E9
+mailagent_sync_messages_fetched_total{account="test",application="mail-agent",folder="INBOX"} 1.0
+mailagent_sync_reconcile_deleted_total{account="test",application="mail-agent"} 0.0
+```

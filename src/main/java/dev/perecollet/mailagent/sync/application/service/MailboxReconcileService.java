@@ -4,6 +4,7 @@ import dev.perecollet.mailagent.sync.application.port.in.ReconcileMailbox;
 import dev.perecollet.mailagent.sync.application.port.out.EmailStore;
 import dev.perecollet.mailagent.sync.application.port.out.MailServerReader;
 import dev.perecollet.mailagent.sync.application.port.out.MailboxSession;
+import dev.perecollet.mailagent.sync.application.port.out.SyncMetrics;
 import dev.perecollet.mailagent.sync.application.port.out.SyncStateRepository;
 import dev.perecollet.mailagent.sync.domain.FolderCursor;
 import dev.perecollet.mailagent.sync.domain.FolderRef;
@@ -35,6 +36,9 @@ import org.slf4j.LoggerFactory;
  * above. It is counted as missing once per run, and only after {@value #MISSES_BEFORE_DELETION} consecutive misses
  * are its live emails marked deleted. A failed, empty or incomplete folder listing (one missing a folder resolved
  * in the same run) counts nothing and marks nothing.
+ *
+ * <p>Every successful folder reconciliation reports the emails it marked deleted to {@link SyncMetrics}, and every
+ * failed open or folder reconciliation is counted as an error (design §14).
  */
 public class MailboxReconcileService implements ReconcileMailbox {
 
@@ -50,18 +54,33 @@ public class MailboxReconcileService implements ReconcileMailbox {
     private final MailServerReader mailServer;
     private final EmailStore emailStore;
     private final SyncStateRepository syncState;
+    private final SyncMetrics metrics;
     private final Clock clock;
 
     public MailboxReconcileService(
-            MailServerReader mailServer, EmailStore emailStore, SyncStateRepository syncState, Clock clock) {
+            MailServerReader mailServer,
+            EmailStore emailStore,
+            SyncStateRepository syncState,
+            SyncMetrics metrics,
+            Clock clock) {
         this.mailServer = Objects.requireNonNull(mailServer, "mailServer");
         this.emailStore = Objects.requireNonNull(emailStore, "emailStore");
         this.syncState = Objects.requireNonNull(syncState, "syncState");
+        this.metrics = Objects.requireNonNull(metrics, "metrics");
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
     @Override
     public List<SyncRunResult> reconcileAccount(MailAccount account) {
+        try {
+            return reconcileFolders(account);
+        } catch (RuntimeException e) {
+            metrics.error(account.id(), FailureReasons.of(e));
+            throw e;
+        }
+    }
+
+    private List<SyncRunResult> reconcileFolders(MailAccount account) {
         List<SyncRunResult> results = new ArrayList<>();
         MailboxSession session = mailServer.open(account);
         try {
@@ -72,6 +91,7 @@ public class MailboxReconcileService implements ReconcileMailbox {
                     cursor = syncState.loadOrCreate(account.id(), folder);
                 } catch (RuntimeException e) {
                     log.error("Cannot register folder {} of account {}", folder.name(), account.id(), e);
+                    metrics.error(account.id(), FailureReasons.of(e));
                     continue;
                 }
                 reconcileFolder(session, cursor).ifPresent(result -> record(result, folder, account, results));
@@ -121,10 +141,12 @@ public class MailboxReconcileService implements ReconcileMailbox {
                     : emailStore.markDeleted(cursor.folderId(), uidValidity, gone, clock.instant());
             log.info("Reconciled {} of account {}: {} UIDs on the server, {} marked as deleted",
                     cursor.folderName(), cursor.accountId(), listed, marked);
+            metrics.reconcileDeleted(cursor.accountId(), marked);
             return Optional.of(SyncRunResult.success(
                     cursor.folderId(), SyncKind.RECONCILE, startedAt, clock.instant(), listed, marked));
         } catch (RuntimeException e) {
             log.error("Reconciliation of {} of account {} failed", cursor.folderName(), cursor.accountId(), e);
+            metrics.error(cursor.accountId(), FailureReasons.of(e));
             return Optional.of(SyncRunResult.failure(
                     cursor.folderId(), SyncKind.RECONCILE, startedAt, clock.instant(), listed, describe(e)));
         }
@@ -195,11 +217,13 @@ public class MailboxReconcileService implements ReconcileMailbox {
             int marked = emailStore.markDeleted(cursor.folderId(), uidValidity, live, clock.instant());
             log.warn("Folder {} of account {} missing from the server for {} reconciliations: {} marked as deleted",
                     cursor.folderName(), cursor.accountId(), misses, marked);
+            metrics.reconcileDeleted(cursor.accountId(), marked);
             return Optional.of(SyncRunResult.success(
                     cursor.folderId(), SyncKind.RECONCILE, startedAt, clock.instant(), 0, marked));
         } catch (RuntimeException e) {
             log.error("Reconciliation of missing folder {} of account {} failed",
                     cursor.folderName(), cursor.accountId(), e);
+            metrics.error(cursor.accountId(), FailureReasons.of(e));
             return Optional.of(SyncRunResult.failure(
                     cursor.folderId(), SyncKind.RECONCILE, startedAt, clock.instant(), 0, describe(e)));
         }

@@ -124,6 +124,11 @@ variables from `.env`. The index lives in the `pgdata` volume
 (`docker compose down -v` deletes it). Details in
 [`docs/design.md` §13](docs/design.md#13-deployment-phase-5).
 
+Prometheus metrics (sync duration, messages fetched, errors, last success) are
+served at `/actuator/prometheus` on the internal network only, for a homelab
+Prometheus to scrape; names and privacy rules are in
+[`docs/design.md` §14](docs/design.md#14-observability).
+
 For development, see [`CLAUDE.md`](CLAUDE.md): `./mvnw verify` runs all
 tests (Docker required) and `./mvnw spring-boot:run` runs the app against a
 local database.
@@ -175,6 +180,7 @@ Known limitations:
 | Interface | TelegramBots (long polling) |
 | Testing | JUnit 5 · Mockito · AssertJ · Testcontainers · GreenMail · ArchUnit |
 | Deployment | Docker · Docker Compose |
+| Observability | Spring Boot Actuator · Micrometer · Prometheus |
 
 ## Design
 

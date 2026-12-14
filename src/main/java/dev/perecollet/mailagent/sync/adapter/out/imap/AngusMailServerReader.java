@@ -4,6 +4,7 @@ import dev.perecollet.mailagent.sync.application.port.out.MailServerException;
 import dev.perecollet.mailagent.sync.application.port.out.MailServerReader;
 import dev.perecollet.mailagent.sync.application.port.out.MailboxSession;
 import dev.perecollet.mailagent.sync.domain.MailAccount;
+import dev.perecollet.mailagent.sync.domain.SyncFailureReason;
 import jakarta.mail.AuthenticationFailedException;
 import jakarta.mail.MessagingException;
 import jakarta.mail.Session;
@@ -47,15 +48,19 @@ public class AngusMailServerReader implements MailServerReader {
         } catch (MessagingException | RuntimeException e) {
             closeQuietly(store);
             // Account id and host only: never the username or the password.
-            if (isAuthenticationFailure(e)) {
+            // Any MessagingException while connecting is a connection problem unless its chain says otherwise.
+            SyncFailureReason reason = ImapFailure.classify(
+                    e, e instanceof MessagingException ? SyncFailureReason.CONNECTION : SyncFailureReason.OTHER);
+            if (reason == SyncFailureReason.AUTH) {
                 // The server's reply is copied into the exception and often echoes the login (an email address),
                 // so the cause is dropped: it would reach the logs through the stack trace.
                 throw new MailServerException("Authentication failed for the IMAP account %s (%s): %s"
-                        .formatted(account.id(), account.host(), AuthenticationFailedException.class.getSimpleName()));
+                        .formatted(account.id(), account.host(), AuthenticationFailedException.class.getSimpleName()),
+                        reason);
             }
             // No cause either: a greeting, BYE or NO reply may echo the login or other server text (ImapFailure).
             throw new MailServerException("Cannot connect to the IMAP server of account %s (%s): %s"
-                    .formatted(account.id(), account.host(), ImapFailure.describe(e)));
+                    .formatted(account.id(), account.host(), ImapFailure.describe(e)), reason);
         }
     }
 
@@ -89,18 +94,6 @@ public class AngusMailServerReader implements MailServerReader {
             properties.setProperty(prefix + "ssl.checkserveridentity", "true");
         }
         return properties;
-    }
-
-    private static boolean isAuthenticationFailure(Throwable failure) {
-        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-            if (cause instanceof AuthenticationFailedException) {
-                return true;
-            }
-            if (cause.getCause() == cause) {
-                break;
-            }
-        }
-        return false;
     }
 
     private static void closeQuietly(Store store) {

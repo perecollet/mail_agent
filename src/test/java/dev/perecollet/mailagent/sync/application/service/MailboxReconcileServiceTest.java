@@ -25,6 +25,7 @@ import dev.perecollet.mailagent.sync.domain.FolderRef;
 import dev.perecollet.mailagent.sync.domain.FolderRole;
 import dev.perecollet.mailagent.sync.domain.MailAccount;
 import dev.perecollet.mailagent.sync.domain.MailboxStatus;
+import dev.perecollet.mailagent.sync.domain.SyncFailureReason;
 import dev.perecollet.mailagent.sync.domain.SyncKind;
 import dev.perecollet.mailagent.sync.domain.SyncRunResult;
 import java.time.Clock;
@@ -58,11 +59,12 @@ class MailboxReconcileServiceTest {
     @Mock
     private SyncStateRepository syncState;
 
+    private final RecordingSyncMetrics metrics = new RecordingSyncMetrics();
     private MailboxReconcileService service;
 
     @BeforeEach
     void setUp() {
-        service = new MailboxReconcileService(mailServer, emailStore, syncState, CLOCK);
+        service = new MailboxReconcileService(mailServer, emailStore, syncState, metrics, CLOCK);
         when(mailServer.open(ACCOUNT)).thenReturn(session);
     }
 
@@ -508,6 +510,94 @@ class MailboxReconcileServiceTest {
         assertThat(service.reconcileAccount(ACCOUNT)).hasSize(1);
 
         verify(session, never()).folderNames();
+    }
+
+    // --- metrics (design §14) ---
+
+    @Test
+    void aSuccessfulFolderReconciliationReportsTheEmailsMarkedDeleted() {
+        folders(INBOX, SENT);
+        stored(INBOX, 7L, 300L, 5);
+        stored(SENT, 8L, 500L, 2);
+        when(session.status(INBOX)).thenReturn(new MailboxStatus(300L, 20L, 3));
+        when(session.allUids(INBOX)).thenReturn(List.of(1L, 3L, 4L));
+        when(emailStore.liveUids(7L, 300L)).thenReturn(List.of(1L, 2L, 3L, 5L));
+        when(emailStore.markDeleted(7L, 300L, List.of(2L, 5L), NOW)).thenReturn(2);
+        when(session.status(SENT)).thenReturn(new MailboxStatus(500L, 5L, 1));
+        when(session.allUids(SENT)).thenReturn(List.of(1L));
+        when(emailStore.liveUids(8L, 500L)).thenReturn(List.of(1L));
+
+        service.reconcileAccount(ACCOUNT);
+
+        assertThat(metrics.deleted).containsExactly(
+                new RecordingSyncMetrics.Deleted(ACCOUNT_ID, 2), new RecordingSyncMetrics.Deleted(ACCOUNT_ID, 0));
+        assertThat(metrics.errors).isEmpty();
+        assertThat(metrics.synced).as("only the incremental sync times an account").isEmpty();
+    }
+
+    @Test
+    void aMissingFolderDeletionIsReportedToo() {
+        folders(INBOX);
+        reconcilesInboxWithNothingGone();
+        storedFolders(cursor(INBOX, 7L), cursor(ARCHIVE, 9L));
+        when(session.folderNames()).thenReturn(List.of("INBOX"));
+        when(syncState.recordFolderMiss(9L)).thenReturn(MailboxReconcileService.MISSES_BEFORE_DELETION);
+        when(emailStore.liveUids(9L, 300L)).thenReturn(List.of(4L, 8L));
+        when(emailStore.markDeleted(9L, 300L, List.of(4L, 8L), NOW)).thenReturn(2);
+
+        service.reconcileAccount(ACCOUNT);
+
+        assertThat(metrics.deleted).containsExactly(
+                new RecordingSyncMetrics.Deleted(ACCOUNT_ID, 0), new RecordingSyncMetrics.Deleted(ACCOUNT_ID, 2));
+    }
+
+    @Test
+    void aFailedFolderReconciliationCountsItsReasonAndReportsNoDeletion() {
+        folders(INBOX);
+        stored(INBOX, 7L, 300L, 5);
+        when(session.status(INBOX)).thenThrow(new MailServerException("IMAP status failed", SyncFailureReason.TIMEOUT));
+
+        service.reconcileAccount(ACCOUNT);
+
+        assertThat(metrics.errors).containsExactly(
+                new RecordingSyncMetrics.Error(ACCOUNT_ID, SyncFailureReason.TIMEOUT));
+        assertThat(metrics.deleted).isEmpty();
+    }
+
+    @Test
+    void aFailedMissingFolderReconciliationIsCountedAsOther() {
+        folders(INBOX);
+        reconcilesInboxWithNothingGone();
+        storedFolders(cursor(ARCHIVE, 9L));
+        when(session.folderNames()).thenReturn(List.of("INBOX"));
+        when(syncState.recordFolderMiss(9L)).thenThrow(new IllegalStateException("database down"));
+
+        service.reconcileAccount(ACCOUNT);
+
+        assertThat(metrics.errors).containsExactly(
+                new RecordingSyncMetrics.Error(ACCOUNT_ID, SyncFailureReason.OTHER));
+    }
+
+    @Test
+    void aFolderThatCannotBeRegisteredIsCountedAsOther() {
+        folders(INBOX);
+        when(syncState.loadOrCreate(ACCOUNT_ID, INBOX)).thenThrow(new IllegalStateException("database down"));
+
+        service.reconcileAccount(ACCOUNT);
+
+        assertThat(metrics.errors).containsExactly(
+                new RecordingSyncMetrics.Error(ACCOUNT_ID, SyncFailureReason.OTHER));
+    }
+
+    @Test
+    void anAccountThatCannotBeOpenedCountsItsReason() {
+        when(mailServer.open(ACCOUNT)).thenThrow(
+                new MailServerException("Cannot connect", SyncFailureReason.CONNECTION));
+
+        assertThatExceptionOfType(MailServerException.class).isThrownBy(() -> service.reconcileAccount(ACCOUNT));
+
+        assertThat(metrics.errors).containsExactly(
+                new RecordingSyncMetrics.Error(ACCOUNT_ID, SyncFailureReason.CONNECTION));
     }
 
     private void reconcilesInboxWithNothingGone() {

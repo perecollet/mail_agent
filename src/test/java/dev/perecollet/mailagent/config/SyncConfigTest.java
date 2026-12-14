@@ -4,15 +4,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
 import dev.perecollet.mailagent.sync.adapter.out.imap.AttachmentFetcher;
+import dev.perecollet.mailagent.sync.adapter.out.metrics.MicrometerSyncMetrics;
 import dev.perecollet.mailagent.sync.application.port.in.SyncMailbox;
 import dev.perecollet.mailagent.sync.application.port.out.EmailStore;
 import dev.perecollet.mailagent.sync.application.port.out.MailServerReader;
+import dev.perecollet.mailagent.sync.application.port.out.SyncMetrics;
 import dev.perecollet.mailagent.sync.application.port.out.SyncStateRepository;
 import dev.perecollet.mailagent.sync.application.service.MailboxSyncService;
 import dev.perecollet.mailagent.sync.application.service.SyncSettings;
 import dev.perecollet.mailagent.sync.domain.HtmlTextConverter;
 import dev.perecollet.mailagent.sync.domain.MailAccounts;
 import dev.perecollet.mailagent.telegram.application.port.out.AttachmentDownloader;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.time.Period;
 import org.junit.jupiter.api.Test;
@@ -30,6 +34,7 @@ class SyncConfigTest {
             .withBean(MailServerReader.class, () -> mock(MailServerReader.class))
             .withBean(EmailStore.class, () -> mock(EmailStore.class))
             .withBean(SyncStateRepository.class, () -> mock(SyncStateRepository.class))
+            .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
             .withPropertyValues(
                     "mailagent.accounts[0].id=test",
                     "mailagent.accounts[0].host=imap.example.org",
@@ -41,6 +46,15 @@ class SyncConfigTest {
     void theAttachmentDownloaderIsTheImapFetcher() {
         contextRunner.run(context -> assertThat(context.getBean(AttachmentDownloader.class))
                 .isInstanceOf(AttachmentFetcher.class));
+    }
+
+    @Test
+    void theSyncMetricsAreOnMicrometerWithEveryConfiguredAccountPreRegistered() {
+        contextRunner.run(context -> {
+            assertThat(context.getBean(SyncMetrics.class)).isInstanceOf(MicrometerSyncMetrics.class);
+            assertThat(context.getBean(MeterRegistry.class).find("mailagent.sync.last.success")
+                    .tag("account", "test").gauge()).isNotNull();
+        });
     }
 
     @Test
