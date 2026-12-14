@@ -7,6 +7,7 @@ import dev.perecollet.mailagent.sync.domain.FlagState;
 import dev.perecollet.mailagent.sync.domain.FolderRef;
 import dev.perecollet.mailagent.sync.domain.FolderRole;
 import dev.perecollet.mailagent.sync.domain.MailboxStatus;
+import dev.perecollet.mailagent.sync.domain.SyncFailureReason;
 import jakarta.mail.FetchProfile;
 import jakarta.mail.Flags;
 import jakarta.mail.Folder;
@@ -425,8 +426,10 @@ final class AngusMailboxSession implements MailboxSession {
             String detail = e instanceof MailServerException wrapped
                     ? wrapped.getMessage() + " (" + ImapFailure.describe(wrapped.getCause()) + ")"
                     : ImapFailure.describe(e);
+            Throwable library = e instanceof MailServerException wrapped ? wrapped.getCause() : e;
             throw new MailServerException(
-                    "IMAP %s failed for account %s%s: %s".formatted(operation, accountId, where, detail));
+                    "IMAP %s failed for account %s%s: %s".formatted(operation, accountId, where, detail),
+                    ImapFailure.classify(library, SyncFailureReason.OTHER));
         }
     }
 }

@@ -32,6 +32,7 @@ import dev.perecollet.mailagent.sync.domain.MailAccount;
 import dev.perecollet.mailagent.sync.domain.MailboxStatus;
 import dev.perecollet.mailagent.sync.domain.MessageNormalizer;
 import dev.perecollet.mailagent.sync.domain.OwnAddresses;
+import dev.perecollet.mailagent.sync.domain.SyncFailureReason;
 import dev.perecollet.mailagent.sync.domain.SyncKind;
 import dev.perecollet.mailagent.sync.domain.SyncRunResult;
 import java.time.Clock;
@@ -45,6 +46,8 @@ import java.util.stream.LongStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -81,13 +84,14 @@ class MailboxSyncServiceTest {
     @Mock
     private SyncStateRepository syncState;
 
+    private final RecordingSyncMetrics metrics = new RecordingSyncMetrics();
     private MailboxSyncService service;
 
     @BeforeEach
     void setUp() {
         var normalizer = new MessageNormalizer(new OwnAddresses(List.of("me@example.org")), PLAIN_HTML, 100_000);
         var settings = new SyncSettings(50, Period.ofMonths(6), 100_000, 10L * 1024 * 1024, Duration.ofDays(7), Duration.ofDays(30));
-        service = new MailboxSyncService(mailServer, emailStore, syncState, normalizer, settings, CLOCK);
+        service = new MailboxSyncService(mailServer, emailStore, syncState, normalizer, settings, metrics, CLOCK);
         when(mailServer.open(ACCOUNT)).thenReturn(session);
     }
 
@@ -581,6 +585,122 @@ class MailboxSyncServiceTest {
     }
 
     /** A folder with nothing new on the server: the incremental pass succeeds without fetching. */
+    // --- metrics (design §14) ---
+
+    @Test
+    void aSuccessfulSyncReportsItsDurationOutcomeAndFetchedCountPerFolder() {
+        folders(INBOX, SENT);
+        idleFolder(INBOX, 7L, 300L);
+        idleFolder(SENT, 8L, 500L);
+
+        service.syncAccount(ACCOUNT);
+
+        assertThat(metrics.synced).singleElement().satisfies(synced -> {
+            assertThat(synced.account()).isEqualTo(ACCOUNT_ID);
+            assertThat(synced.succeeded()).isTrue();
+            assertThat(synced.duration().isNegative()).isFalse();
+            assertThat(synced.finishedAt()).isEqualTo(CLOCK.instant());
+        });
+        assertThat(metrics.fetched).containsExactly(
+                new RecordingSyncMetrics.Fetched(ACCOUNT_ID, "INBOX", 0),
+                new RecordingSyncMetrics.Fetched(ACCOUNT_ID, "Sent", 0));
+        assertThat(metrics.errors).isEmpty();
+    }
+
+    @Test
+    void theFetchedCountIsTheNumberOfStoredMessages() {
+        folders(INBOX);
+        when(syncState.loadOrCreate(ACCOUNT_ID, INBOX)).thenReturn(cursor(INBOX, 7L, 300L, 12L));
+        when(session.status(INBOX)).thenReturn(new MailboxStatus(300L, 16L, 5));
+        when(session.uidsAfter(INBOX, 12L)).thenReturn(List.of(13L, 14L, 15L));
+        serveFetchedMessages();
+
+        service.syncAccount(ACCOUNT);
+
+        assertThat(metrics.fetched).containsExactly(new RecordingSyncMetrics.Fetched(ACCOUNT_ID, "INBOX", 3));
+    }
+
+    @Test
+    void aFolderFailureThatDoesNotThrowFailsTheAccountSyncAndCountsItsReason() {
+        folders(INBOX, SENT);
+        when(syncState.loadOrCreate(ACCOUNT_ID, INBOX)).thenReturn(cursor(INBOX, 7L, 300L, 12L));
+        when(session.status(INBOX)).thenThrow(
+                new MailServerException("IMAP status failed", SyncFailureReason.TIMEOUT));
+        idleFolder(SENT, 8L, 500L);
+
+        service.syncAccount(ACCOUNT);
+
+        assertThat(metrics.synced).singleElement()
+                .satisfies(synced -> assertThat(synced.succeeded()).isFalse());
+        assertThat(metrics.errors).containsExactly(
+                new RecordingSyncMetrics.Error(ACCOUNT_ID, SyncFailureReason.TIMEOUT));
+        assertThat(metrics.fetched).containsExactly(new RecordingSyncMetrics.Fetched(ACCOUNT_ID, "Sent", 0));
+    }
+
+    @Test
+    void aFailedFlagsRunFailsTheAccountSync() {
+        folders(INBOX);
+        idleFolder(INBOX, 7L, 300L);
+        when(emailStore.recentUids(7L, 300L, WINDOW_START)).thenReturn(List.of(20L));
+        when(session.flags(INBOX, List.of(20L))).thenThrow(
+                new MailServerException("IMAP flags failed", SyncFailureReason.CONNECTION));
+
+        service.syncAccount(ACCOUNT);
+
+        assertThat(metrics.synced).singleElement()
+                .satisfies(synced -> assertThat(synced.succeeded()).isFalse());
+        assertThat(metrics.errors).containsExactly(
+                new RecordingSyncMetrics.Error(ACCOUNT_ID, SyncFailureReason.CONNECTION));
+    }
+
+    @Test
+    void aFailureOutsideTheMailServerIsCountedAsOther() {
+        folders(INBOX);
+        idleFolder(INBOX, 7L, 300L);
+        when(emailStore.recentUids(7L, 300L, WINDOW_START)).thenThrow(new IllegalStateException("database down"));
+
+        service.syncAccount(ACCOUNT);
+
+        assertThat(metrics.errors).containsExactly(
+                new RecordingSyncMetrics.Error(ACCOUNT_ID, SyncFailureReason.OTHER));
+    }
+
+    @Test
+    void anAccountThatCannotBeOpenedIsAFailedSyncWithItsReason() {
+        when(mailServer.open(ACCOUNT)).thenThrow(new MailServerException("Authentication failed", SyncFailureReason.AUTH));
+
+        assertThatExceptionOfType(MailServerException.class).isThrownBy(() -> service.syncAccount(ACCOUNT));
+
+        assertThat(metrics.synced).singleElement().satisfies(synced -> {
+            assertThat(synced.succeeded()).isFalse();
+            assertThat(synced.duration().isNegative()).isFalse();
+        });
+        assertThat(metrics.errors).containsExactly(new RecordingSyncMetrics.Error(ACCOUNT_ID, SyncFailureReason.AUTH));
+        assertThat(metrics.fetched).isEmpty();
+    }
+
+    @Test
+    void aFolderListingFailureIsAFailedSync() {
+        when(session.resolveFolders(ACCOUNT.folders())).thenThrow(new IllegalStateException("broken"));
+
+        assertThatExceptionOfType(IllegalStateException.class).isThrownBy(() -> service.syncAccount(ACCOUNT));
+
+        assertThat(metrics.synced).singleElement()
+                .satisfies(synced -> assertThat(synced.succeeded()).isFalse());
+        assertThat(metrics.errors).containsExactly(
+                new RecordingSyncMetrics.Error(ACCOUNT_ID, SyncFailureReason.OTHER));
+    }
+
+    @ParameterizedTest
+    @EnumSource(SyncFailureReason.class)
+    void theReasonClassifiedByTheAdapterIsCounted(SyncFailureReason reason) {
+        when(mailServer.open(ACCOUNT)).thenThrow(new MailServerException("failed", reason));
+
+        assertThatExceptionOfType(MailServerException.class).isThrownBy(() -> service.syncAccount(ACCOUNT));
+
+        assertThat(metrics.errors).containsExactly(new RecordingSyncMetrics.Error(ACCOUNT_ID, reason));
+    }
+
     private void idleFolder(FolderRef folder, long folderId, long uidValidity) {
         when(syncState.loadOrCreate(ACCOUNT_ID, folder)).thenReturn(cursor(folder, folderId, uidValidity, 12L));
         when(session.status(folder)).thenReturn(new MailboxStatus(uidValidity, null, 3));

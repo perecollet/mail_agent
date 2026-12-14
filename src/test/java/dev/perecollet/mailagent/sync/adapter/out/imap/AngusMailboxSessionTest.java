@@ -18,15 +18,19 @@ import dev.perecollet.mailagent.sync.domain.FetchedMessage;
 import dev.perecollet.mailagent.sync.domain.FlagState;
 import dev.perecollet.mailagent.sync.domain.FolderRef;
 import dev.perecollet.mailagent.sync.domain.FolderRole;
+import dev.perecollet.mailagent.sync.domain.SyncFailureReason;
 import jakarta.mail.FetchProfile;
 import jakarta.mail.Flags;
 import jakarta.mail.Folder;
+import jakarta.mail.FolderClosedException;
 import jakarta.mail.Message;
 import jakarta.mail.MessageRemovedException;
 import jakarta.mail.MessagingException;
+import jakarta.mail.StoreClosedException;
 import jakarta.mail.UIDFolder;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.net.SocketTimeoutException;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -110,6 +114,47 @@ class AngusMailboxSessionTest {
         lenient().when(root.list(anyString())).thenThrow(new MessagingException("NO invented failure"));
 
         assertThatThrownBy(() -> session.folderNames()).isInstanceOf(MailServerException.class);
+    }
+
+    @Test
+    void aServerErrorIsClassifiedFromTheLibraryException() throws MessagingException {
+        lenient().when(root.list(anyString()))
+                .thenThrow(new MessagingException("NO", new SocketTimeoutException(MARKER)));
+
+        assertThatThrownBy(() -> session.folderNames())
+                .isInstanceOfSatisfying(MailServerException.class,
+                        failure -> assertThat(failure.reason()).isEqualTo(SyncFailureReason.TIMEOUT));
+    }
+
+    @Test
+    void aClosedFolderIsAConnectionFailure() throws MessagingException {
+        lenient().doThrow(new FolderClosedException(null)).when(inbox).open(anyInt());
+        lenient().when(inbox.getUIDValidity()).thenThrow(new FolderClosedException(null));
+
+        assertThatThrownBy(() -> session.status(INBOX))
+                .isInstanceOfSatisfying(MailServerException.class,
+                        failure -> assertThat(failure.reason()).isEqualTo(SyncFailureReason.CONNECTION));
+    }
+
+    @Test
+    void anUnclassifiedFailureIsOther() throws MessagingException {
+        lenient().when(root.list(anyString())).thenThrow(new IllegalStateException(MARKER));
+
+        assertThatThrownBy(() -> session.folderNames())
+                .isInstanceOfSatisfying(MailServerException.class,
+                        failure -> assertThat(failure.reason()).isEqualTo(SyncFailureReason.OTHER));
+    }
+
+    @Test
+    void aParserFailureIsClassifiedFromItsLibraryCause() throws MessagingException {
+        IMAPMessage message = message(1);
+        lenient().when(inbox.getMessagesByUID(any(long[].class))).thenReturn(new Message[] {message});
+        lenient().when(parser.parse(1, message))
+                .thenThrow(new MailServerException("failed", new StoreClosedException(null)));
+
+        assertThatThrownBy(() -> session.fetch(INBOX, List.of(1L)))
+                .isInstanceOfSatisfying(MailServerException.class,
+                        failure -> assertThat(failure.reason()).isEqualTo(SyncFailureReason.CONNECTION));
     }
 
     @Test

@@ -49,6 +49,7 @@ class ArchitectureTest {
     private static final String[] ANTHROPIC = {"com.anthropic.."};
     private static final String[] TELEGRAM = {"org.telegram.."};
     private static final String[] PARSERS = {"org.jsoup..", "org.apache.pdfbox.."};
+    private static final String[] MICROMETER = {"io.micrometer.."};
 
     // --- 1. Domain -------------------------------------------------------------------------------------------
 
@@ -56,7 +57,7 @@ class ArchitectureTest {
     static final ArchRule DOMAIN_IS_FRAMEWORK_FREE = noClasses()
             .that().resideInAPackage(ROOT + "..domain..")
             .should().dependOnClassesThat()
-            .resideInAnyPackage(concat(SPRING, JAKARTA_MAIL, JDBC, JPA, ANTHROPIC, TELEGRAM, PARSERS))
+            .resideInAnyPackage(concat(SPRING, JAKARTA_MAIL, JDBC, JPA, ANTHROPIC, TELEGRAM, PARSERS, MICROMETER))
             .because("design §3.1: the domain is plain Java; HTML and PDF parsing reach it only through "
                     + "domain interfaces (HtmlTextConverter) implemented in adapters");
 
@@ -72,7 +73,7 @@ class ArchitectureTest {
     static final ArchRule APPLICATION_IS_FRAMEWORK_FREE = noClasses()
             .that().resideInAPackage(ROOT + "..application..")
             .should().dependOnClassesThat()
-            .resideInAnyPackage(concat(SPRING, JAKARTA_MAIL, JDBC, JPA, ANTHROPIC, TELEGRAM, PARSERS))
+            .resideInAnyPackage(concat(SPRING, JAKARTA_MAIL, JDBC, JPA, ANTHROPIC, TELEGRAM, PARSERS, MICROMETER))
             .because("design §3.1: services are plain classes wired in config; technology lives in adapters");
 
     // --- 3. Each technology in its adapter -------------------------------------------------------------------
@@ -110,6 +111,13 @@ class ArchitectureTest {
             .should().dependOnClassesThat().resideInAnyPackage(JDBC)
             .because("design §3.1: SQL lives in the persistence adapters behind out ports; config only passes "
                     + "the JdbcClient bean to the adapters it builds");
+
+    @ArchTest
+    static final ArchRule MICROMETER_ONLY_IN_METRICS_ADAPTERS = noClasses()
+            .that().resideOutsideOfPackages(ROOT + "..adapter.out.metrics..", ROOT + ".config..")
+            .should().dependOnClassesThat().resideInAnyPackage(MICROMETER)
+            .because("design §14: metrics are an out port; only adapter.out.metrics implements it on Micrometer, "
+                    + "and config only hands it the MeterRegistry");
 
     // --- 4. Contexts talk through inbound ports --------------------------------------------------------------
 

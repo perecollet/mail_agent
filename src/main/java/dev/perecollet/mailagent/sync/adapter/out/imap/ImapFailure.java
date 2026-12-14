@@ -1,6 +1,15 @@
 package dev.perecollet.mailagent.sync.adapter.out.imap;
 
+import dev.perecollet.mailagent.sync.domain.SyncFailureReason;
+import jakarta.mail.AuthenticationFailedException;
+import jakarta.mail.FolderClosedException;
 import jakarta.mail.MessagingException;
+import jakarta.mail.StoreClosedException;
+import java.io.EOFException;
+import java.net.ConnectException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -8,12 +17,17 @@ import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import javax.net.ssl.SSLException;
+import org.eclipse.angus.mail.iap.ConnectionException;
+import org.eclipse.angus.mail.util.MailConnectException;
+import org.eclipse.angus.mail.util.SocketConnectException;
 
 /**
  * Error policy for the IMAP adapter: a library exception is never kept as the cause of a
  * {@code MailServerException}, because its message (and its causes') may repeat server replies, logins, folder
  * names, search terms or message data, which would reach the logs and {@code sync_run} through the stack trace.
- * Only the description built here is kept.
+ * Only the description built here is kept, and the failure is classified by exception type (never by message) into
+ * a {@link SyncFailureReason} for the metrics.
  */
 final class ImapFailure {
 
@@ -52,6 +66,40 @@ final class ImapFailure {
         }
         String chain = String.join(" <- ", types);
         return code == null ? chain : chain + " [" + code + "]";
+    }
+
+    /**
+     * The reason to count a library failure under, from the types in its cause chain: an authentication failure
+     * anywhere wins, then a timeout, then a lost or refused connection; otherwise {@code fallback}.
+     */
+    static SyncFailureReason classify(Throwable failure, SyncFailureReason fallback) {
+        boolean timeout = false;
+        boolean connection = false;
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable cause = failure; cause != null && seen.add(cause); cause = next(cause)) {
+            if (cause instanceof AuthenticationFailedException) {
+                return SyncFailureReason.AUTH;
+            }
+            timeout |= cause instanceof SocketTimeoutException;
+            connection |= isConnectionFailure(cause);
+        }
+        if (timeout) {
+            return SyncFailureReason.TIMEOUT;
+        }
+        return connection ? SyncFailureReason.CONNECTION : fallback;
+    }
+
+    private static boolean isConnectionFailure(Throwable failure) {
+        return failure instanceof ConnectException
+                || failure instanceof UnknownHostException
+                || failure instanceof SocketException
+                || failure instanceof SSLException
+                || failure instanceof EOFException
+                || failure instanceof MailConnectException
+                || failure instanceof SocketConnectException
+                || failure instanceof ConnectionException
+                || failure instanceof StoreClosedException
+                || failure instanceof FolderClosedException;
     }
 
     private static Throwable next(Throwable failure) {

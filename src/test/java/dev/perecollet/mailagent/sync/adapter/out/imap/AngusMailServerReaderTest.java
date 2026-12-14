@@ -1,9 +1,14 @@
 package dev.perecollet.mailagent.sync.adapter.out.imap;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 
+import dev.perecollet.mailagent.sync.application.port.out.MailServerException;
 import dev.perecollet.mailagent.sync.domain.MailAccount;
+import dev.perecollet.mailagent.sync.domain.SyncFailureReason;
+import java.io.IOException;
+import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.List;
 import java.util.Properties;
@@ -84,6 +89,22 @@ class AngusMailServerReaderTest {
 
         assertThat(properties.stringPropertyNames())
                 .noneMatch(name -> name.contains("starttls") || name.contains("ssl"));
+    }
+
+    @Test
+    void aRefusedConnectionIsAConnectionFailure() throws IOException {
+        int closedPort;
+        try (ServerSocket socket = new ServerSocket(0)) {
+            closedPort = socket.getLocalPort();
+        }
+        AngusMailServerReader reader = new AngusMailServerReader(
+                mock(MimeParser.class), ImapSettings.withoutStartTlsForTestsOnly(Duration.ofSeconds(2)));
+        MailAccount account = new MailAccount("test", "127.0.0.1", closedPort, false, "me@example.com",
+                "invented-password", List.of("me@example.com"), List.of("INBOX"));
+
+        assertThatThrownBy(() -> reader.open(account))
+                .isInstanceOfSatisfying(MailServerException.class,
+                        failure -> assertThat(failure.reason()).isEqualTo(SyncFailureReason.CONNECTION));
     }
 
     private static MailAccount plainAccount() {

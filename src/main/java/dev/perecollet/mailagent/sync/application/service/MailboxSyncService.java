@@ -4,6 +4,7 @@ import dev.perecollet.mailagent.sync.application.port.in.SyncMailbox;
 import dev.perecollet.mailagent.sync.application.port.out.EmailStore;
 import dev.perecollet.mailagent.sync.application.port.out.MailServerReader;
 import dev.perecollet.mailagent.sync.application.port.out.MailboxSession;
+import dev.perecollet.mailagent.sync.application.port.out.SyncMetrics;
 import dev.perecollet.mailagent.sync.application.port.out.SyncStateRepository;
 import dev.perecollet.mailagent.sync.domain.EmailRecord;
 import dev.perecollet.mailagent.sync.domain.FlagState;
@@ -15,6 +16,7 @@ import dev.perecollet.mailagent.sync.domain.MessageNormalizer;
 import dev.perecollet.mailagent.sync.domain.SyncKind;
 import dev.perecollet.mailagent.sync.domain.SyncRunResult;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -28,6 +30,10 @@ import org.slf4j.LoggerFactory;
  * with the cursor advanced past it, so a pass interrupted by a failure resumes where it stopped, and the cursor
  * never moves backwards. After a successful incremental pass of a folder, the read status of its recent emails is
  * refreshed and recorded as a separate {@code FLAGS} run.
+ *
+ * <p>Each account sync reports its duration and outcome to {@link SyncMetrics} (design §14): it fails when the
+ * account cannot be opened or any incremental or flags run of it failed. Every failed open or folder pass is also
+ * counted as an error under the reason the mail adapter classified.
  */
 public class MailboxSyncService implements SyncMailbox {
 
@@ -39,6 +45,7 @@ public class MailboxSyncService implements SyncMailbox {
     private final SyncStateRepository syncState;
     private final MessageNormalizer normalizer;
     private final SyncSettings settings;
+    private final SyncMetrics metrics;
     private final Clock clock;
 
     public MailboxSyncService(
@@ -47,17 +54,36 @@ public class MailboxSyncService implements SyncMailbox {
             SyncStateRepository syncState,
             MessageNormalizer normalizer,
             SyncSettings settings,
+            SyncMetrics metrics,
             Clock clock) {
         this.mailServer = Objects.requireNonNull(mailServer, "mailServer");
         this.emailStore = Objects.requireNonNull(emailStore, "emailStore");
         this.syncState = Objects.requireNonNull(syncState, "syncState");
         this.normalizer = Objects.requireNonNull(normalizer, "normalizer");
         this.settings = Objects.requireNonNull(settings, "settings");
+        this.metrics = Objects.requireNonNull(metrics, "metrics");
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
     @Override
     public List<SyncRunResult> syncAccount(MailAccount account) {
+        // Elapsed time from the monotonic clock: the injected Clock may be fixed (tests) or jump (NTP).
+        long start = System.nanoTime();
+        boolean succeeded = false;
+        try {
+            List<SyncRunResult> results = syncFolders(account);
+            succeeded = results.stream().allMatch(SyncRunResult::succeeded);
+            return results;
+        } catch (RuntimeException e) {
+            metrics.error(account.id(), FailureReasons.of(e));
+            throw e;
+        } finally {
+            metrics.accountSynced(
+                    account.id(), Duration.ofNanos(System.nanoTime() - start), succeeded, clock.instant());
+        }
+    }
+
+    private List<SyncRunResult> syncFolders(MailAccount account) {
         List<SyncRunResult> results = new ArrayList<>();
         MailboxSession session = mailServer.open(account);
         try {
@@ -72,6 +98,7 @@ public class MailboxSyncService implements SyncMailbox {
                 FolderOutcome incremental = syncFolder(session, cursor);
                 record(incremental.result(), folder, account, results);
                 if (incremental.result().succeeded()) {
+                    metrics.messagesFetched(account.id(), folder.name(), incremental.result().messagesFetched());
                     record(refreshFlags(session, incremental.cursor()), folder, account, results);
                 }
             }
@@ -115,6 +142,7 @@ public class MailboxSyncService implements SyncMailbox {
         } catch (RuntimeException e) {
             log.error("Sync of {} of account {} failed after {} messages",
                     stored.folderName(), stored.accountId(), pass.fetched, e);
+            metrics.error(stored.accountId(), FailureReasons.of(e));
             return new FolderOutcome(SyncRunResult.failure(
                     stored.folderId(), SyncKind.INCREMENTAL, startedAt, clock.instant(), pass.fetched, describe(e)),
                     pass.cursor);
@@ -149,6 +177,7 @@ public class MailboxSyncService implements SyncMailbox {
         } catch (RuntimeException e) {
             log.error("Flags refresh of {} in account {} failed after {} messages",
                     cursor.folderName(), cursor.accountId(), checked, e);
+            metrics.error(cursor.accountId(), FailureReasons.of(e));
             return SyncRunResult.failure(
                     cursor.folderId(), SyncKind.FLAGS, startedAt, clock.instant(), checked, describe(e));
         }
