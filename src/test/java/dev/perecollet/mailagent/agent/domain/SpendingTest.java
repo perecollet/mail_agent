@@ -17,6 +17,16 @@ class SpendingTest {
     }
 
     @Test
+    void remainingTodayIsTheBudgetMinusTodayAndNeverNegative() {
+        assertThat(new Spending(new BigDecimal("0.25"), BigDecimal.ONE, BUDGET).remainingToday())
+                .isEqualByComparingTo("0.75");
+        assertThat(new Spending(BigDecimal.ZERO, BigDecimal.ZERO, BUDGET).remainingToday())
+                .isEqualByComparingTo(BUDGET);
+        assertThat(new Spending(new BigDecimal("1.20"), new BigDecimal("2"), BUDGET).remainingToday())
+                .as("a run may overshoot the budget it started under").isEqualByComparingTo(BigDecimal.ZERO);
+    }
+
+    @Test
     void rejectsNegativeAmounts() {
         BigDecimal negative = new BigDecimal("-0.01");
 

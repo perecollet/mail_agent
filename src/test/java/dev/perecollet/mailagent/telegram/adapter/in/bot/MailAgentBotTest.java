@@ -18,6 +18,7 @@ import dev.perecollet.mailagent.agent.domain.AgentReply;
 import dev.perecollet.mailagent.agent.domain.ReplyReferences.Kind;
 import dev.perecollet.mailagent.agent.domain.ReplyReferences.Reference;
 import dev.perecollet.mailagent.agent.domain.RunStatus;
+import dev.perecollet.mailagent.telegram.application.port.out.TelegramMetrics.UpdateResult;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -41,8 +42,9 @@ class MailAgentBotTest {
     private final TelegramClient telegram = mock(TelegramClient.class);
     private final CommandHandler commands = mock(CommandHandler.class);
     private final CallbackHandler callbacks = mock(CallbackHandler.class);
+    private final RecordingTelegramMetrics metrics = new RecordingTelegramMetrics();
     private final MailAgentBot bot =
-            new MailAgentBot(agent, commands, telegram, new ReplyRenderer(), callbacks, Set.of(ALLOWED));
+            new MailAgentBot(agent, commands, telegram, new ReplyRenderer(), callbacks, Set.of(ALLOWED), metrics);
 
     @Test
     void answersAnAllowedChatThroughTheAgent() throws TelegramApiException {
@@ -56,6 +58,7 @@ class MailAgentBotTest {
         assertThat(sent.getText()).isEqualTo("Una factura [1]");
         assertThat(sent.getParseMode()).isNull();
         ReplyRendererTest.assertPreviewDisabled(sent);
+        assertThat(metrics.results).containsExactly(UpdateResult.HANDLED);
     }
 
     @Test
@@ -63,6 +66,7 @@ class MailAgentBotTest {
         bot.consume(update(privateText(STRANGER, "hola")));
 
         verifyNoInteractions(agent, telegram);
+        assertThat(metrics.results).containsExactly(UpdateResult.REJECTED_ALLOWLIST);
     }
 
     @Test
@@ -73,6 +77,7 @@ class MailAgentBotTest {
         bot.consume(update(message));
 
         verifyNoInteractions(agent, telegram);
+        assertThat(metrics.results).containsExactly(UpdateResult.IGNORED);
     }
 
     @Test
@@ -83,6 +88,7 @@ class MailAgentBotTest {
         bot.consume(update(message));
 
         verifyNoInteractions(agent, telegram);
+        assertThat(metrics.results).containsExactly(UpdateResult.IGNORED);
     }
 
     @Test
@@ -93,6 +99,7 @@ class MailAgentBotTest {
         bot.consume(update);
 
         verifyNoInteractions(agent, telegram, callbacks);
+        assertThat(metrics.results).containsExactly(UpdateResult.IGNORED);
     }
 
     @Test
@@ -101,11 +108,13 @@ class MailAgentBotTest {
         Update update = new Update();
         update.setUpdateId(8);
         update.setCallbackQuery(query);
+        when(callbacks.handle(query)).thenReturn(UpdateResult.HANDLED);
 
         bot.consume(update);
 
         verify(callbacks).handle(query);
         verifyNoInteractions(agent);
+        assertThat(metrics.results).containsExactly(UpdateResult.HANDLED);
     }
 
     @Test
@@ -117,6 +126,7 @@ class MailAgentBotTest {
 
         verify(agent, never()).ask(anyLong(), anyString());
         assertThat(sentMessages(1)).containsExactly(reply);
+        assertThat(metrics.results).containsExactly(UpdateResult.HANDLED);
     }
 
     @Test
@@ -124,6 +134,7 @@ class MailAgentBotTest {
         bot.consume(update(privateText(STRANGER, "/coste")));
 
         verifyNoInteractions(commands, telegram);
+        assertThat(metrics.results).containsExactly(UpdateResult.REJECTED_ALLOWLIST);
     }
 
     @Test
@@ -136,6 +147,7 @@ class MailAgentBotTest {
         SendMessage sent = sentMessages(1).getFirst();
         assertThat(sent.getText()).isEqualTo(MailAgentBot.TEXT_ONLY);
         ReplyRendererTest.assertPreviewDisabled(sent);
+        assertThat(metrics.results).containsExactly(UpdateResult.HANDLED);
     }
 
     @Test
@@ -145,6 +157,7 @@ class MailAgentBotTest {
         bot.consume(update(privateText(ALLOWED, "hola")));
 
         assertThat(sentMessages(1).getFirst().getText()).isEqualTo(ReplyRenderer.BUDGET_EXCEEDED);
+        assertThat(metrics.results).containsExactly(UpdateResult.HANDLED);
     }
 
     @Test
@@ -153,6 +166,7 @@ class MailAgentBotTest {
         when(telegram.execute(any(SendMessage.class))).thenThrow(new TelegramApiException("boom"));
 
         assertThatCode(() -> bot.consume(update(privateText(ALLOWED, "hola")))).doesNotThrowAnyException();
+        assertThat(metrics.results).containsExactly(UpdateResult.ERROR);
     }
 
     @Test
@@ -161,6 +175,7 @@ class MailAgentBotTest {
 
         assertThatCode(() -> bot.consume(update(privateText(ALLOWED, "hola")))).doesNotThrowAnyException();
         assertThat(sentMessages(1).getFirst().getText()).isEqualTo(ReplyRenderer.FAILED);
+        assertThat(metrics.results).containsExactly(UpdateResult.ERROR);
     }
 
     @Test
@@ -171,6 +186,33 @@ class MailAgentBotTest {
         bot.consume(update(message));
 
         verifyNoInteractions(agent, telegram);
+        assertThat(metrics.results).containsExactly(UpdateResult.IGNORED);
+    }
+
+    @Test
+    void countsTheCallbackHandlersResult() {
+        CallbackQuery query = new CallbackQuery();
+        Update update = new Update();
+        update.setUpdateId(10);
+        update.setCallbackQuery(query);
+        when(callbacks.handle(query)).thenReturn(UpdateResult.REJECTED_ALLOWLIST);
+
+        bot.consume(update);
+
+        assertThat(metrics.results).containsExactly(UpdateResult.REJECTED_ALLOWLIST);
+    }
+
+    @Test
+    void countsAnExceptionEscapingTheHandlerAsAnErrorOnce() {
+        CallbackQuery query = new CallbackQuery();
+        Update update = new Update();
+        update.setUpdateId(9);
+        update.setCallbackQuery(query);
+        org.mockito.Mockito.doThrow(new IllegalStateException("boom")).when(callbacks).handle(query);
+
+        assertThatCode(() -> bot.consume(update)).doesNotThrowAnyException();
+
+        assertThat(metrics.results).containsExactly(UpdateResult.ERROR);
     }
 
     @Test
@@ -178,7 +220,7 @@ class MailAgentBotTest {
         ReplyRenderer renderer = new ReplyRenderer();
         Set<Long> none = Set.of();
 
-        assertThatThrownBy(() -> new MailAgentBot(agent, commands, telegram, renderer, callbacks, none))
+        assertThatThrownBy(() -> new MailAgentBot(agent, commands, telegram, renderer, callbacks, none, metrics))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 

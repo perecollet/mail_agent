@@ -124,7 +124,8 @@ variables from `.env`. The index lives in the `pgdata` volume
 (`docker compose down -v` deletes it). Details in
 [`docs/design.md` §13](docs/design.md#13-deployment-phase-5).
 
-Prometheus metrics (sync duration, messages fetched, errors, last success) are
+Prometheus metrics (sync duration, messages fetched, errors, last success; agent
+requests, tokens, cost, tool calls, API latency, remaining budget; bot updates) are
 served at `/actuator/prometheus` on the internal network only, for a homelab
 Prometheus to scrape; names and privacy rules are in
 [`docs/design.md` §14](docs/design.md#14-observability).

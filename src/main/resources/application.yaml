@@ -38,15 +38,18 @@ management:
   metrics:
     tags:
       application: ${spring.application.name}
-    # Histogram buckets only for the account sync timer (dotted keys need brackets). The default 30s top bucket
-    # is too low for an initial import.
+    # Histogram buckets only for the account sync timer and the Claude API latency (dotted keys need brackets).
+    # The default 30s top bucket is too low for an initial import and for a slow API call (timeout 60s).
     distribution:
       percentiles-histogram:
         "[mailagent.sync.duration]": true
+        "[mailagent.agent.llm.latency]": true
       minimum-expected-value:
         "[mailagent.sync.duration]": 100ms
+        "[mailagent.agent.llm.latency]": 100ms
       maximum-expected-value:
         "[mailagent.sync.duration]": 30m
+        "[mailagent.agent.llm.latency]": 60s
 
 logging:
   level:

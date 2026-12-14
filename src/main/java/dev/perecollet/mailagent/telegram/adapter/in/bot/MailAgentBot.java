@@ -2,6 +2,9 @@ package dev.perecollet.mailagent.telegram.adapter.in.bot;
 
 import dev.perecollet.mailagent.agent.application.port.in.AskAgent;
 import dev.perecollet.mailagent.agent.domain.AgentReply;
+import dev.perecollet.mailagent.agent.domain.RunStatus;
+import dev.perecollet.mailagent.telegram.application.port.out.TelegramMetrics;
+import dev.perecollet.mailagent.telegram.application.port.out.TelegramMetrics.UpdateResult;
 import java.util.Objects;
 import java.util.Set;
 import org.slf4j.Logger;
@@ -23,6 +26,9 @@ import org.telegram.telegrambots.meta.generics.TelegramClient;
  *
  * <p>Updates are processed one at a time on the consumer's single thread, so a chat never has two questions running
  * at once (the agent does not serialize runs itself). Message text is never logged.
+ *
+ * <p>Every update is counted exactly once by {@link TelegramMetrics} with its {@link UpdateResult}; neither the chat
+ * id nor the text reaches a metric.
  */
 public class MailAgentBot extends DefaultLongPollingUpdateConsumer {
 
@@ -36,16 +42,17 @@ public class MailAgentBot extends DefaultLongPollingUpdateConsumer {
     private final ReplyRenderer renderer;
     private final CallbackHandler callbacks;
     private final Set<Long> allowedChatIds;
+    private final TelegramMetrics metrics;
 
     public MailAgentBot(AskAgent agent, CommandHandler commands, TelegramClient telegram, ReplyRenderer renderer,
-            CallbackHandler callbacks,
-            Set<Long> allowedChatIds) {
+            CallbackHandler callbacks, Set<Long> allowedChatIds, TelegramMetrics metrics) {
         this.agent = Objects.requireNonNull(agent, "agent");
         this.commands = Objects.requireNonNull(commands, "commands");
         this.telegram = Objects.requireNonNull(telegram, "telegram");
         this.renderer = Objects.requireNonNull(renderer, "renderer");
         this.callbacks = Objects.requireNonNull(callbacks, "callbacks");
         this.allowedChatIds = Set.copyOf(allowedChatIds);
+        this.metrics = Objects.requireNonNull(metrics, "metrics");
         if (this.allowedChatIds.isEmpty()) {
             throw new IllegalArgumentException("at least one allowed chat id is required");
         }
@@ -53,43 +60,45 @@ public class MailAgentBot extends DefaultLongPollingUpdateConsumer {
 
     @Override
     public void consume(Update update) {
+        UpdateResult result;
         try {
-            handle(update);
+            result = handle(update);
         } catch (RuntimeException e) {
             // Keep the polling thread alive; the cause may carry message content, so only its type is logged.
             log.error("Unexpected error handling update {}: {}", update.getUpdateId(), e.getClass().getName());
+            result = UpdateResult.ERROR;
         }
+        metrics.updateProcessed(result);
     }
 
-    private void handle(Update update) {
+    private UpdateResult handle(Update update) {
         if (update.hasCallbackQuery()) {
-            callbacks.handle(update.getCallbackQuery());
-            return;
+            return callbacks.handle(update.getCallbackQuery());
         }
         if (!update.hasMessage()) {
             log.debug("Ignored update {} without a message", update.getUpdateId());
-            return;
+            return UpdateResult.IGNORED;
         }
         Message message = update.getMessage();
         long chatId = message.getChatId();
         if (!allowedChatIds.contains(chatId)) {
             log.info("Ignored update {} from chat {}: not in the allowlist", update.getUpdateId(), chatId);
-            return;
+            return UpdateResult.REJECTED_ALLOWLIST;
         }
         boolean writtenByTheChatOwner = Boolean.TRUE.equals(message.getChat().isUserChat())
                 && message.getFrom() != null && message.getFrom().getId() == chatId;
         if (!writtenByTheChatOwner || message.getForwardOrigin() != null) {
             log.info("Ignored update {}: not a private message written in the chat", update.getUpdateId());
-            return;
+            return UpdateResult.IGNORED;
         }
         if (!message.hasText() || message.getText().isBlank()) {
             send(renderer.plain(chatId, TEXT_ONLY));
-            return;
+            return UpdateResult.HANDLED;
         }
         String text = message.getText().strip();
         if (text.startsWith("/")) {
             commands.handle(chatId, text).forEach(this::send);
-            return;
+            return UpdateResult.HANDLED;
         }
         AgentReply reply;
         try {
@@ -100,6 +109,7 @@ public class MailAgentBot extends DefaultLongPollingUpdateConsumer {
             reply = AgentReply.failed();
         }
         renderer.render(chatId, reply).forEach(this::send);
+        return reply.status() == RunStatus.FAILED ? UpdateResult.ERROR : UpdateResult.HANDLED;
     }
 
     private void send(SendMessage message) {

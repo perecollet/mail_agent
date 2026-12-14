@@ -126,7 +126,8 @@ dev.perecollet.mailagent
 │   ├── application/
 │   │   ├── port/in/   AskAgent, ResetConversation, GetSpending
 │   │   ├── port/out/  LlmClient (+ LlmRequest, LlmMessage, ContentBlock, ToolDefinition, LlmResponse, LlmException),
-│   │   │              ConversationRepository, RunRepository (+ ToolCallAudit: one agent_tool_call row)
+│   │   │              ConversationRepository, RunRepository (+ ToolCallAudit: one agent_tool_call row),
+│   │   │              AgentMetrics (§14)
 │   │   ├── service/   AgentService    (loop, iteration cap, daily budget), AgentSettings, SystemPrompt,
 │   │   │              ReturnedIds (email/attachment ids the tools returned in a run),
 │   │   │              ConversationResetService, SpendingService
@@ -135,12 +136,15 @@ dev.perecollet.mailagent
 │   │                  EmailJson (§7.1)
 │   └── adapter/out/
 │       ├── anthropic/    AnthropicLlmClient, AnthropicMapper, AnthropicSettings   (the only code that knows the SDK)
+│       ├── metrics/      MicrometerAgentMetrics (implements AgentMetrics; tools outside the registry → "other")
 │       └── persistence/  JpaConversationRepository, JpaRunRepository (implement the out ports) over package-private
 │                         JPA entities (ConversationEntity, TurnEntity, AgentRunEntity, ToolCallEntity) and
 │                         Spring Data repositories
 │
 └── telegram/                          user interface
-    ├── application/port/out/  AttachmentDownloader, AttachmentDownloadException   (implemented by sync.adapter.out.imap: the only out port used across contexts)
+    ├── application/port/out/  AttachmentDownloader, AttachmentDownloadException   (implemented by sync.adapter.out.imap: the only out port used across contexts),
+    │                          TelegramMetrics (+ UpdateResult; §14)
+    ├── adapter/out/metrics/   MicrometerTelegramMetrics (implements TelegramMetrics)
     └── adapter/in/bot/
         ├── MailAgentBot               long polling consumer, chat ID allowlist, calls AskAgent or CommandHandler
         ├── TelegramBotRunner          SmartLifecycle: registers the bot on start, stops polling on shutdown
@@ -166,7 +170,8 @@ Packages are created when their first class is written; the tree above is the ta
 - Only `agent.adapter.out.anthropic` imports `com.anthropic..`.
 - Only `telegram.adapter..` imports `org.telegram..`.
 - Only `..adapter.out.metrics..` and `config..` import `io.micrometer..` (config only hands the `MeterRegistry` to
-  the metrics adapters it builds). Metrics reach the application only through out ports such as `SyncMetrics`.
+  the metrics adapters it builds). Metrics reach the application only through out ports such as `SyncMetrics`,
+  `AgentMetrics` and `TelegramMetrics`.
 - The `agent` context never uses `ViewEmail`, `LocateAttachment` or `telegram.application.port.out`: they serve the
   bot's buttons, are not redacted (D6) and must never feed the model.
 - JPA (`jakarta.persistence..`, `org.hibernate..`, `org.springframework.data.jpa..`) is only used in
@@ -756,7 +761,7 @@ an injection could achieve:
 | Unauthorized access | Allowlisted chat IDs only; long polling; no published ports; other access through WireGuard |
 | Credentials or mail in cleartext on the wire | Implicit TLS (`imaps`/`gimaps`) or, for `ssl=false` accounts, plain `imap` with STARTTLS required (`starttls.enable`, `starttls.required`); server identity is always checked. The only opt-out is a package-private, test-only `ImapSettings` factory for GreenMail, not a setting |
 | Credential leaks | Secrets only in `.env` (git-ignored, `chmod 600`); records holding credentials override `toString()` |
-| Email content or protected senders in metrics | Tags only from configuration (account, folder) or enums; failures classified by exception type, never by message; no per-sender or per-email series (§14.1) |
+| Email content or protected senders in metrics | Tags only from configuration (account, folder, model) or enums; tool names from the registered set, anything else `other`; failures classified by exception type, never by message; no per-sender, per-email or per-chat series (§14.1) |
 | Email content in logs or `sync_run` | PgJDBC `logServerErrorDetail=false`: a constraint violation never echoes the failing row (subject, body) in the exception message that is logged and stored in `sync_run.error_message` |
 | Email content in IMAP errors | `AngusMailboxSession` and `AngusMailServerReader` drop the Angus/Jakarta Mail exception (`ImapFailure`): server replies can repeat the login, folder names, search terms or message data. The `MailServerException` names the operation, account and folder (or host), plus the class names of the library exception chain and, if present, a standard IMAP response code from a fixed allowlist (e.g. `[OVERQUOTA]`); never the library messages or the cause, so nothing reaches the logs or `sync_run.error_message` through the stack trace |
 
@@ -873,18 +878,20 @@ The app exposes Prometheus metrics for a Prometheus and Grafana that live in the
   `http://mail-agent:8080/actuator/prometheus` from a Docker network it shares with the app. Nothing else
   (`metrics`, `env`, `beans`…) is exposed.
 - **Common tag.** Every series carries `application="mail-agent"` (`management.metrics.tags.application`).
-- **Hexagonal.** Each context that reports metrics declares an out port in `application.port.out` (`SyncMetrics`)
-  in domain terms; a Micrometer adapter in `<ctx>.adapter.out.metrics` implements it, and `config` builds it from
-  the `MeterRegistry`. Domain and application never import Micrometer (§3.1). Application tests use a recording
+- **Hexagonal.** Each context that reports metrics declares an out port in `application.port.out` (`SyncMetrics`,
+  `AgentMetrics`, `TelegramMetrics`) in domain terms; a Micrometer adapter in `<ctx>.adapter.out.metrics`
+  implements it, and `config` builds it from the `MeterRegistry`. Domain and application never import Micrometer (§3.1). Application tests use a recording
   fake.
 - **Histograms.** Only timers listed under `management.metrics.distribution.percentiles-histogram` publish
   `_bucket` series; today only `mailagent.sync.duration`, with buckets from 100 ms to 30 min (an initial import
-  takes far longer than the default 30 s top bucket). That is 66 buckets per series, two series (success,
-  failure) per account.
+  takes far longer than the default 30 s top bucket), 66 buckets per series and two series (success, failure)
+  per account; and `mailagent.agent.llm.latency`, from 100 ms to 60 s (the API timeout), 45 buckets and one
+  series (the configured model).
 - **Pre-registration.** Series that depend only on the account (timer per outcome, errors per reason,
   `last.success`, `reconcile.deleted`) are registered at startup for every configured account, so they exist
   (at 0) before the first cycle and alerts do not see a missing series. `last.success` starts at 0, so
-  `time() - mailagent_sync_last_success_seconds` is large until the first success.
+  `time() - mailagent_sync_last_success_seconds` is large until the first success. The agent registers its
+  series for the configured model and every registered tool, and the bot every update result, at startup.
 
 ### 14.1 Privacy and cardinality
 
@@ -899,6 +906,13 @@ Metrics leave the process, so they follow the same rule as the logs: no email co
 - **Protected senders (D6) cannot be inferred from any metric:** counts are aggregated per account and folder
   only, there is no per-sender, per-domain or per-email series and no tag derived from message content, so a
   protected email is indistinguishable from any other in the counts.
+- **Agent and bot.** `model` is the configured `mailagent.agent.model`, never a value read from the API reply.
+  `tool` comes from the closed set of registered tool names (`MailTool.name()`, passed by `config` from
+  `ToolRegistry.definitions()`); any other name the model sends is counted as `tool="other"`, so the model cannot
+  create series. Tool calls are counted by name and outcome only: nothing is derived from tool arguments, tool
+  results or the protected-sender redaction (no "redacted emails" counter, no per-sender series), so a protected
+  sender is not inferable from the agent metrics either. The bot counts updates by result only, never by chat id
+  or text.
 
 ### 14.2 Sync metrics
 
@@ -944,3 +958,76 @@ mailagent_sync_last_success_seconds{account="test",application="mail-agent"} 1.7
 mailagent_sync_messages_fetched_total{account="test",application="mail-agent",folder="INBOX"} 1.0
 mailagent_sync_reconcile_deleted_total{account="test",application="mail-agent"} 0.0
 ```
+
+### 14.3 Agent metrics
+
+| Micrometer name | Type | Tags | Exported as |
+|---|---|---|---|
+| `mailagent.agent.requests` | Counter | `outcome=answered\|budget_exceeded\|max_iterations\|error` | `mailagent_agent_requests_total` |
+| `mailagent.agent.tokens` | Counter | `model`, `direction=input\|output\|cache_read\|cache_write` | `mailagent_agent_tokens_total` |
+| `mailagent.agent.cost.usd` | Counter | `model` | `mailagent_agent_cost_usd_total` |
+| `mailagent.agent.iterations` | DistributionSummary (no histogram) | none | `mailagent_agent_iterations_{count,sum,max}` |
+| `mailagent.agent.tool.calls` | Counter | `tool`, `outcome=success\|error` | `mailagent_agent_tool_calls_total` |
+| `mailagent.agent.llm.latency` | Timer (histogram) | `model` | `mailagent_agent_llm_latency_seconds_{count,sum,max,bucket}` |
+| `mailagent.agent.budget.remaining.usd` | Gauge | none | `mailagent_agent_budget_remaining_usd` |
+
+- **Requests** are counted once per `AgentService.ask`, from its single exit, by the reply's `RunStatus`:
+  `COMPLETED` → `answered`, `MAX_ITERATIONS` → `max_iterations`, `BUDGET_EXCEEDED` → `budget_exceeded`,
+  `FAILED` → `error` (also failures before the run starts). The adapter maps the status to the tag.
+- **Tokens and cost** are the real `usage` of every billed call, from the two places that add it to the run:
+  each answered call and a billed call whose reply could not be read (§8). The cost is the `BigDecimal` that
+  `CostCalculator` already computed there; the adapter holds no prices. So the counters match `agent_run` and the
+  daily budget. All four directions are incremented on every call (0 included).
+- **Iterations** records `agent_run.iterations` (API calls, the last no-tools call included) for every run that
+  made at least one billed call; never for a budget refusal.
+- **Tool calls** are counted per call the model requested, `outcome=error` when the result went back with
+  `is_error` (invalid input, unknown tool, tool failure).
+- **Latency** times `LlmClient.create` with `System.nanoTime()`, in a `finally`, so failed calls (timeouts) count.
+- **Budget remaining** is `max(0, daily budget - spent today)` (`Spending.remainingToday()`), read through
+  `GetSpending` at scrape time with the same local-midnight boundary as the budget check: two indexed `SUM`s per
+  scrape. A database failure reads as `NaN`, never an error.
+- A budget refusal makes no API call, so it records no tokens, cost, latency or iterations.
+
+A real scrape after one question answered with a tool call (`search_emails`, plus a tool name the model invented)
+and a final answer (buckets elided):
+
+```
+mailagent_agent_budget_remaining_usd{application="mail-agent"} 0.999717
+mailagent_agent_cost_usd_total{application="mail-agent",model="claude-haiku-5-5"} 2.83E-4
+mailagent_agent_iterations_count{application="mail-agent"} 1
+mailagent_agent_iterations_sum{application="mail-agent"} 2.0
+mailagent_agent_iterations_max{application="mail-agent"} 2.0
+mailagent_agent_llm_latency_seconds_count{application="mail-agent",model="claude-haiku-5-5"} 2
+mailagent_agent_llm_latency_seconds_sum{application="mail-agent",model="claude-haiku-5-5"} 0.001394125
+mailagent_agent_llm_latency_seconds_max{application="mail-agent",model="claude-haiku-5-5"} 0.001267792
+mailagent_agent_llm_latency_seconds_bucket{application="mail-agent",model="claude-haiku-5-5",le="60.0"} 2
+mailagent_agent_llm_latency_seconds_bucket{application="mail-agent",model="claude-haiku-5-5",le="+Inf"} 2
+mailagent_agent_requests_total{application="mail-agent",outcome="answered"} 1.0
+mailagent_agent_requests_total{application="mail-agent",outcome="budget_exceeded"} 0.0
+mailagent_agent_requests_total{application="mail-agent",outcome="error"} 0.0
+mailagent_agent_requests_total{application="mail-agent",outcome="max_iterations"} 0.0
+mailagent_agent_tokens_total{application="mail-agent",direction="cache_read",model="claude-haiku-5-5"} 2000.0
+mailagent_agent_tokens_total{application="mail-agent",direction="cache_write",model="claude-haiku-5-5"} 300.0
+mailagent_agent_tokens_total{application="mail-agent",direction="input",model="claude-haiku-5-5"} 1500.0
+mailagent_agent_tokens_total{application="mail-agent",direction="output",model="claude-haiku-5-5"} 150.0
+mailagent_agent_tool_calls_total{application="mail-agent",outcome="error",tool="other"} 1.0
+mailagent_agent_tool_calls_total{application="mail-agent",outcome="success",tool="search_emails"} 1.0
+```
+
+(`tool_calls` also has a 0-valued series per outcome for `get_email`, `get_thread`, `find_unanswered` and
+`get_day_digest`.)
+
+### 14.4 Telegram metrics
+
+| Micrometer name | Type | Tags | Exported as |
+|---|---|---|---|
+| `mailagent.telegram.updates` | Counter | `result=handled\|ignored\|rejected_allowlist\|error` | `mailagent_telegram_updates_total` |
+
+`MailAgentBot.handle` returns the result and `consume` records it exactly once per update: commands, questions,
+the "text only" reply and button presses that ran → `handled`; a button press uses `CallbackHandler`'s own result
+(a presser outside the allowlist → `rejected_allowlist`, an expired or not-offered button → `ignored`, a failure
+showing the email or sending the attachment → `error`); an update without a message, or a group, forwarded or
+not-self-written message from an allowlisted chat → `ignored`; a chat outside the allowlist → `rejected_allowlist`;
+an exception escaping the handler or an agent reply with status `FAILED` → `error`. The series exist only when the
+bot is enabled; tests disable it, so the exported name follows the Prometheus counter convention and is covered by
+unit tests, not by a scrape.

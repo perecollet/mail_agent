@@ -24,6 +24,7 @@ import dev.perecollet.mailagent.telegram.application.port.out.AttachmentDownload
 import dev.perecollet.mailagent.telegram.application.port.out.AttachmentDownloader.Gone;
 import dev.perecollet.mailagent.telegram.application.port.out.AttachmentDownloader.Source;
 import dev.perecollet.mailagent.telegram.application.port.out.AttachmentDownloader.TooLarge;
+import dev.perecollet.mailagent.telegram.application.port.out.TelegramMetrics.UpdateResult;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -67,7 +68,8 @@ class CallbackHandlerTest {
 
     @Test
     void ignoresAPressFromAUserOutsideTheAllowlistSilently() {
-        handler.handle(press(STRANGER, message(STRANGER, "m:5"), "m:5"));
+        assertThat(handler.handle(press(STRANGER, message(STRANGER, "m:5"), "m:5")))
+                .isEqualTo(UpdateResult.REJECTED_ALLOWLIST);
 
         verifyNoInteractions(telegram, viewEmail, locate, downloader);
     }
@@ -77,7 +79,7 @@ class CallbackHandlerTest {
         Message inGroup = message(OWNER, "m:5");
         inGroup.setChat(new Chat(-500L, "group"));
 
-        handler.handle(press(OWNER, inGroup, "m:5"));
+        assertThat(handler.handle(press(OWNER, inGroup, "m:5"))).isEqualTo(UpdateResult.IGNORED);
 
         assertThat(answers()).containsExactly(CallbackHandler.INVALID_BUTTON);
         verifyNoInteractions(viewEmail, locate, downloader);
@@ -88,7 +90,7 @@ class CallbackHandlerTest {
         CallbackQuery query = press(OWNER, null, "m:5");
         query.setMessage(new InaccessibleMessage(new Chat(OWNER, "private"), 1, 0));
 
-        handler.handle(query);
+        assertThat(handler.handle(query)).isEqualTo(UpdateResult.IGNORED);
 
         assertThat(answers()).containsExactly(CallbackHandler.EXPIRED_BUTTON);
         verifyNoInteractions(viewEmail, locate, downloader);
@@ -137,7 +139,7 @@ class CallbackHandlerTest {
                 new AttachmentRef(33, "invoice.pdf", "application/pdf", 2048),
                 new AttachmentRef(34, "photo.jpg", "image/jpeg", 3 * 1024 * 1024)))));
 
-        handler.handle(press(OWNER, message(OWNER, "m:4", "m:5"), "m:5"));
+        assertThat(handler.handle(press(OWNER, message(OWNER, "m:4", "m:5"), "m:5"))).isEqualTo(UpdateResult.HANDLED);
 
         assertThat(answers()).containsExactly((String) null);
         SendMessage sent = messages().getFirst();
@@ -191,8 +193,8 @@ class CallbackHandlerTest {
         when(viewEmail.view(5)).thenThrow(new IllegalStateException("database down"));
         when(locate.locate(33)).thenThrow(new IllegalStateException("database down"));
 
-        handler.handle(press(OWNER, message(OWNER, "m:5"), "m:5"));
-        handler.handle(press(OWNER, message(OWNER, "a:33"), "a:33"));
+        assertThat(handler.handle(press(OWNER, message(OWNER, "m:5"), "m:5"))).isEqualTo(UpdateResult.ERROR);
+        assertThat(handler.handle(press(OWNER, message(OWNER, "a:33"), "a:33"))).isEqualTo(UpdateResult.ERROR);
 
         assertThat(messages()).extracting(SendMessage::getText)
                 .containsExactly(CallbackHandler.VIEW_FAILED, CallbackHandler.DOWNLOAD_FAILED);
