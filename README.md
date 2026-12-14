@@ -124,15 +124,52 @@ variables from `.env`. The index lives in the `pgdata` volume
 (`docker compose down -v` deletes it). Details in
 [`docs/design.md` §13](docs/design.md#13-deployment-phase-5).
 
-Prometheus metrics (sync duration, messages fetched, errors, last success; agent
-requests, tokens, cost, tool calls, API latency, remaining budget; bot updates) are
-served at `/actuator/prometheus` on the internal network only, for a homelab
-Prometheus to scrape; names and privacy rules are in
-[`docs/design.md` §14](docs/design.md#14-observability).
-
 For development, see [`CLAUDE.md`](CLAUDE.md): `./mvnw verify` runs all
 tests (Docker required) and `./mvnw spring-boot:run` runs the app against a
 local database.
+
+## Observability
+
+The app exports Prometheus metrics at `/actuator/prometheus` (port 8080, never
+published), every series tagged `application="mail-agent"`:
+
+- **Sync:** cycle duration per account (histogram), messages fetched, errors by
+  reason, last successful sync, emails removed by reconciliation.
+- **Agent:** questions by outcome, tokens by direction, cost in USD, iterations
+  per question, tool calls by tool and outcome, Claude API latency (histogram)
+  and today's remaining budget.
+- **Telegram:** updates by result.
+- **JVM** and process metrics from Micrometer.
+
+No metric carries email content, addresses, chat ids or message text, so
+protected senders cannot be inferred. Exact names, tags and privacy rules are in
+[`docs/design.md` §14](docs/design.md#14-observability).
+
+Prometheus and Grafana live in the homelab, not in this repo. A scrape job:
+
+```yaml
+scrape_configs:
+  - job_name: mail-agent
+    metrics_path: /actuator/prometheus
+    scrape_interval: 30s
+    static_configs:
+      - targets: ["mail-agent:8080"]
+```
+
+`mail-agent:8080` only resolves on the Compose project's `egress` network
+(`mail-agent_egress`): the app is attached only to `db` (internal, Postgres
+only) and `egress`, and publishes no ports. Attach Prometheus to
+`mail-agent_egress` as an external network from the homelab's own Compose file;
+this repo does not change networks or ports. Keep the endpoint unpublished: it
+exposes cost and usage figures.
+
+**Dashboard.** Import [`docs/grafana/mail-agent.json`](docs/grafana/mail-agent.json)
+in Grafana (Dashboards → New → Import). It expects a Prometheus datasource with
+uid `prometheus` (edit the uid in the file if yours differs) and has rows for
+sync, agent, Telegram and the JVM, with an `account` filter.
+
+<!-- TODO: add the screenshot once the dashboard has run against real data.
+![Grafana dashboard](docs/images/grafana-dashboard.png) -->
 
 ## Testing
 
@@ -181,7 +218,7 @@ Known limitations:
 | Interface | TelegramBots (long polling) |
 | Testing | JUnit 5 · Mockito · AssertJ · Testcontainers · GreenMail · ArchUnit |
 | Deployment | Docker · Docker Compose |
-| Observability | Spring Boot Actuator · Micrometer · Prometheus |
+| Observability | Spring Boot Actuator · Micrometer · Prometheus · Grafana |
 
 ## Design
 
