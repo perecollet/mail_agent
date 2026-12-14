@@ -1031,3 +1031,49 @@ not-self-written message from an allowlisted chat → `ignored`; a chat outside 
 an exception escaping the handler or an agent reply with status `FAILED` → `error`. The series exist only when the
 bot is enabled; tests disable it, so the exported name follows the Prometheus counter convention and is covered by
 unit tests, not by a scrape.
+
+### 14.5 Scraping
+
+Prometheus is not part of this repository; the homelab's Prometheus scrapes the app with a job like this:
+
+```yaml
+scrape_configs:
+  - job_name: mail-agent
+    metrics_path: /actuator/prometheus
+    scrape_interval: 30s
+    static_configs:
+      - targets: ["mail-agent:8080"]
+```
+
+- **Network.** `compose.yaml` defines no `default` network: the app is attached to `db` (`internal: true`, only
+  Postgres) and `egress`, and publishes nothing. `mail-agent:8080` therefore resolves only from a container attached
+  to the project's `egress` network (`mail-agent_egress`). The homelab's Prometheus joins it as an external network
+  **from the homelab side** (its own compose file declares `mail-agent_egress` with `external: true`); this
+  repository changes neither networks nor ports.
+- **Keep it unpublished.** Port 8080 serves only `/actuator/health` and `/actuator/prometheus`, and the latter
+  exposes cost and usage figures, so it is never published to the host or the internet.
+- **Interval.** 15-60 s is fine; the remaining-budget gauge runs two indexed `SUM`s per scrape.
+
+### 14.6 Dashboard
+
+`docs/grafana/mail-agent.json` is an import-ready Grafana dashboard (uid `mail-agent`, title "Mail Agent",
+refresh 1 min, default range 24 h). It declares no `__inputs` and every panel uses the datasource
+`{"type": "prometheus", "uid": "prometheus"}`, so it imports without prompts when the Prometheus datasource has
+that uid (otherwise edit the uid in the file before importing). Every query filters on `application="mail-agent"`;
+the `account` variable (multi, with All) comes from `label_values(mailagent_sync_last_success_seconds, account)`.
+
+- **Sync:** last successful sync per account (`time() - mailagent_sync_last_success_seconds`; green under 30 min,
+  twice the sync interval, yellow under 2 h, red above, and red for an account that never succeeded since it
+  exports 0), messages fetched per hour, errors by reason, sync duration p95 from the histogram, reconciliation
+  deletions per day.
+- **Agent:** queries per day by outcome; cost over the selected range next to the remaining budget for today (a
+  window aligned to local midnight is not expressible in PromQL, so the remaining-budget gauge, computed by the app
+  with the budget's own day boundary, is the exact figure); tokens by direction; API latency p50/p95; average
+  iterations per query (`_sum / _count`); tool calls by tool and outcome.
+- **Telegram:** updates by result (empty while the bot is disabled: the series only exist when it runs).
+- **JVM:** heap used vs max (`jvm_memory_used_bytes` / `jvm_memory_max_bytes`, `area="heap"`) and GC pause time and
+  count (`jvm_gc_pause_seconds_sum` / `_count`).
+
+Counters reset when the app restarts, so every counter panel uses `increase` or `rate`. The metric tables above
+are the single source of exported names: `GrafanaDashboardTest` fails if a dashboard query uses a `mailagent_*`
+name that is not in them.
